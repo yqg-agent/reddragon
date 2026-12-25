@@ -1,0 +1,53 @@
+schema_version: "2.1"
+
+# 可靠性检查清单：仅当同一文件同时命中 paths 且其 Diff 块命中 diff_regex 时激活
+rules:
+  - id: "REL-001"
+    title: "外部进程、容器与网络调用必须设置显式超时"
+    status: "enforce"
+    severity: "Important"
+    source_incidents: ["design-review-v1"]
+    triggers:
+      paths: ["orchestrator/**", "harness/**"]
+      diff_regex: "(fetch\\(|spawn\\(|execFile|docker\\s+run)"
+    check: "确认所有外部进程拉起、HTTP 请求或容器调用均配置了显式超时（AbortController / timeout）与清理逻辑，避免孤儿进程或状态机挂起。"
+
+  - id: "REL-002"
+    title: "策略与裁决数据必须来自受保护主干和宿主机"
+    status: "enforce"
+    severity: "Important"
+    source_incidents: ["design-review-v1"]
+    triggers:
+      paths: ["orchestrator/**", ".github/workflows/**"]
+      diff_regex: "(risk-policy|security-policy|REVIEW\\.md|AGENTS\\.md|result\\.json|changed_files)"
+    check: "确认策略读取使用 origin/main 受保护引用，风险定级与防作弊校验使用宿主机 git diff base...head 而非沙箱上报的 result.json。"
+
+  - id: "REL-003"
+    title: "鉴权凭据不得落盘或进入日志与飞书卡片"
+    status: "enforce"
+    severity: "Important"
+    source_incidents: ["design-review-v1"]
+    triggers:
+      paths: ["**/hitl/**", "**/runner/**", "**/auth/**", "orchestrator/**"]
+      diff_regex: "(TOKEN|SECRET|API_KEY|ENCRYPT_KEY|Authorization|tenant_access_token)"
+    check: "确认密钥、飞书自建应用凭证与临时网关令牌未经脱敏不会被打印到 stdout/stderr、artifacts 日志、异常堆栈或飞书卡片。"
+
+  - id: "REL-004"
+    title: "飞书 OpenAPI 调用必须校验业务状态码 code === 0"
+    status: "enforce"
+    severity: "Important"
+    source_incidents: ["design-review-v1"]
+    triggers:
+      paths: ["orchestrator/src/hitl/**"]
+      diff_regex: "(open\\.feishu\\.cn|/im/v1/|tenant_access_token)"
+    check: "飞书 OpenAPI 在 HTTP 200 时仍可能返回非 0 的业务错误码，确认已解析 JSON 并校验 code === 0，且配置超时与有限重试。"
+
+  - id: "REL-005"
+    title: "Git Diff 比较必须使用三点语法与安全参数"
+    status: "observe"
+    severity: "Important"
+    source_incidents: ["design-review-v1"]
+    triggers:
+      paths: ["orchestrator/src/policy/**", "orchestrator/src/runner/**"]
+      diff_regex: "git[\"']?,\\s*\\[[\"']diff"
+    check: "确认宿主机执行 git diff 使用三点比较（base...head）、--no-renames 并禁用 hooks/fsmonitor/extdiff。"

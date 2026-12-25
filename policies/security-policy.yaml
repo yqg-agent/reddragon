@@ -1,0 +1,54 @@
+schema_version: "2.1"
+
+# 数据不出境合规约束（硬性阻断）
+data_residency:
+  enforce_no_cross_border: true
+  allowed_residency_tiers: ["on_prem", "cn_compliant"]
+  block_cli_telemetry: true
+  forbidden_egress_methods: ["POST", "PUT", "PATCH"]
+  allow_post_only_to:
+    - "reddragon-llm-gateway"
+
+# 私有化 / 境内合规模型白名单（示例，请按企业实际部署端点替换）
+# 安全语义评审要求 provider_family 与编码实际使用的 provider_family 不同
+allowed_models:
+  - id: "onprem-deepseek-coder"
+    provider_family: "deepseek"
+    residency: "on_prem"
+    roles: ["coding", "bug_review", "security_review"]
+  - id: "onprem-qwen-coder"
+    provider_family: "qwen"
+    residency: "on_prem"
+    roles: ["coding", "bug_review", "voter", "security_review"]
+  - id: "cn-glm-compliant"
+    provider_family: "zhipu"
+    residency: "cn_compliant"
+    zero_data_retention: true
+    roles: ["voter", "security_review"]
+
+# 确定性安全扫描工具严重度到门禁级别映射
+scanner_mapping:
+  gitleaks:
+    default: "Important"
+  semgrep:
+    CRITICAL: "Important"
+    HIGH: "Important"
+    MEDIUM:
+      L0: "Nit"
+      L1: "Nit"
+      L2: "Important"
+    LOW: "Nit"
+  osv_scanner:
+    min_blocking_cvss: 7.0
+  license:
+    blocked_licenses:
+      - "GPL-2.0-only"
+      - "GPL-3.0-only"
+      - "AGPL-3.0-only"
+      - "SSPL-1.0"
+
+# GitHub 触发器鉴权白名单权限
+trigger_auth:
+  allowed_author_associations: ["OWNER", "MEMBER", "COLLABORATOR"]
+  max_concurrent_tasks_per_repo: 3
+  daily_budget_usd: 100.0

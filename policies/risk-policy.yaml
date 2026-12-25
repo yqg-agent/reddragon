@@ -1,0 +1,153 @@
+schema_version: "2.1"
+
+# 策略、评审规范与验证脚本强制从受保护主干读取，严禁信任 PR 分支修改版本
+trusted_policy_origin:
+  branch: "origin/main"
+  protected_files:
+    - "AGENTS.md"
+    - "REVIEW.md"
+    - "CODEOWNERS"
+    - "policies/**"
+    - ".reddragon/**"
+    - "skills/verify/**"
+    - "harness/sandbox/**"
+    - "harness/prompt-audit/**"
+    - ".github/workflows/**"
+    - "Dockerfile*"
+
+# 仅在此集合内的可信作者才允许走 L0 免人工审批通道（Bot 账号严禁加入）
+trusted_authors:
+  teams:
+    - "reddragon-maintainers"
+  users: []
+  allow_bots: []
+
+# 阶段独立预算与默认重试参数
+defaults:
+  infra_retry_limit: 2
+  infra_backoff_seconds: [10, 30]
+  local_verify_max_rounds: 3
+  review_remediate_max_rounds: 3
+  max_wall_time_sec: 1800
+  invalidate_approvals_on_new_commit: true
+
+# 门禁三态开关（off / observe / enforce），新门禁默认先 observe
+gate_modes:
+  anti_tamper: "observe"
+  reliability_checklist: "observe"
+  ai_bug_review: "enforce"
+  ai_security_review: "enforce"
+  l0_auto_merge: "off"
+
+# 风险等级定义（路径风险 + 规模上限 + 作者信任度 三因子判定）
+levels:
+  L0:
+    max_changed_files: 10
+    max_changed_lines: 300
+    max_cost_usd: 2.0
+    required_human_approvals: 0
+    approver_roles: []
+    require_trusted_author: true
+    auto_merge: true
+    require_e2e_verify: false
+    require_heterogeneous_security_review: false
+    release_strategy: "staging_auto_prod_manual"
+  L1:
+    max_changed_files: 40
+    max_changed_lines: 1200
+    max_cost_usd: 5.0
+    required_human_approvals: 1
+    approver_roles: ["module_owner"]
+    require_trusted_author: false
+    auto_merge: false
+    require_e2e_verify: true
+    require_heterogeneous_security_review: true
+    release_strategy: "staging_auto_prod_manual"
+  L2:
+    max_changed_files: null
+    max_changed_lines: null
+    max_cost_usd: 10.0
+    required_human_approvals: 2
+    approver_roles: ["module_owner", "security_or_arch_lead"]
+    require_trusted_author: false
+    auto_merge: false
+    require_e2e_verify: true
+    require_heterogeneous_security_review: true
+    release_strategy: "staging_auto_prod_dual_confirm"
+
+# 路径到风险等级映射（遵循就高原则；纯新增测试文件由引擎特判可降为 L0）
+path_rules:
+  L2:
+    - ".github/workflows/**"
+    - "policies/**"
+    - ".reddragon/**"
+    - "skills/verify/**"
+    - "harness/sandbox/**"
+    - "harness/prompt-audit/**"
+    - "CODEOWNERS"
+    - "AGENTS.md"
+    - "REVIEW.md"
+    - "Dockerfile*"
+    - "**/auth/**"
+    - "**/security/**"
+    - "**/crypto/**"
+    - "**/migrations/**"
+    - "**/infra/**"
+    - "**/billing/**"
+  L1:
+    - "orchestrator/**"
+    - "harness/adapters/**"
+    - "skills/**"
+    - "src/**"
+    - "tests/**"
+    - "**/__tests__/**"
+    - "**/*.test.*"
+    - "**/*.spec.*"
+  L0:
+    - "doc/**"
+    - "docs/**"
+    - "**/*.md"
+
+# 双层防作弊规则
+anti_tamper:
+  block_test_skip_patterns:
+    - "\\.skip\\("
+    - "\\.only\\("
+    - "\\bxit\\("
+    - "\\bxdescribe\\("
+    - "@pytest\\.mark\\.skip"
+    - "@unittest\\.skip"
+    - "\\[Fact\\(Skip\\s*="
+    - "\\[Theory\\(Skip\\s*="
+    - "\\bt\\.Skip\\("
+    - "#\\[ignore\\]"
+  warn_suppression_patterns:
+    - "@ts-ignore"
+    - "@ts-nocheck"
+    - "eslint-disable"
+    - "#\\s*noqa"
+    - "#\\s*type:\\s*ignore"
+    - "nosec"
+  assertion_patterns:
+    - "\\bexpect\\("
+    - "\\bassert\\b"
+    - "\\bAssert\\."
+    - "\\bassert_eq!\\("
+    - "\\bassert_ne!\\("
+    - "\\bt\\.Fatal"
+    - "\\bt\\.Error"
+  test_file_patterns:
+    - "tests/**"
+    - "**/__tests__/**"
+    - "**/*.test.*"
+    - "**/*.spec.*"
+    - "**/*_test.go"
+    - "**/test_*.py"
+    - "**/*Test.java"
+    - "**/*Tests.cs"
+  block_assertion_net_decrease: true
+  block_test_file_deletion: true
+  block_skipped_count_increase: true
+  block_executed_count_decrease: true
+  max_coverage_drop_percent: 1.0
+  block_agent_dismiss_alerts: true
