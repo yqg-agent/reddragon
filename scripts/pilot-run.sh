@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# RedDragon 本地首次端到端安全试跑脚本（在隔离 Worktree 上运行，绝不修改 main 或自动 push）
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+if [[ ! -f ".env" ]]; then
+  echo "缺少 .env 文件。请先执行：cp .env.example .env 并填入 ZHIPU_API_KEY / OMLX_API_KEY" >&2
+  exit 1
+fi
+
+set -a
+# shellcheck source=/dev/null
+source ".env"
+set +a
+
+: "${ZHIPU_API_KEY:?请在 .env 中设置 ZHIPU_API_KEY}"
+: "${OMLX_API_KEY:?请在 .env 中设置 OMLX_API_KEY}"
+
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker 守护进程未运行，请先启动 Docker Desktop。" >&2
+  exit 1
+fi
+
+if ! docker image inspect rd-sandbox-node:latest >/dev/null 2>&1; then
+  echo "未找到 rd-sandbox-node:latest 镜像，请先构建沙箱镜像。" >&2
+  exit 1
+fi
+
+TASK_ID="${1:-RD-PILOT-$(date +%Y%m%d%H%M)}"
+OBJECTIVE="${2:-在 doc/design/PILOT_NOTE.md 中新增一段简短说明，记录 RedDragon 本地沙箱首次试跑已完成}"
+WORKTREE_DIR="${REPO_ROOT}/.reddragon-local/worktrees/${TASK_ID}"
+WORK_BRANCH="agent/$(echo "$TASK_ID" | tr '[:upper:]' '[:lower:]')"
+DB_PATH="${REPO_ROOT}/.reddragon-local/pilot-state.db"
+
+mkdir -p "${REPO_ROOT}/.reddragon-local/worktrees"
+if [[ -d "$WORKTREE_DIR" ]]; then
+  git worktree remove --force "$WORKTREE_DIR" >/dev/null 2>&1 || rm -rf "$WORKTREE_DIR"
+fi
+git worktree add -B "$WORK_BRANCH" "$WORKTREE_DIR" main >/dev/null
+
+# 容器内调用智谱 Anthropic 兼容端点（试跑专用，不写入仓库）
+export LLM_GATEWAY_URL="${ZHIPU_ANTHROPIC_BASE_URL:-https://open.bigmodel.cn/api/anthropic}"
+export LLM_TASK_TOKEN="${ZHIPU_API_KEY}"
+export REDDRAGON_DOCKER_NETWORK="${REDDRAGON_DOCKER_NETWORK:-bridge}"
+
+echo "[pilot] 任务 ID: ${TASK_ID}"
+echo "[pilot] 隔离工作区: ${WORKTREE_DIR} (分支: ${WORK_BRANCH})"
+echo "[pilot] 编码/评审: ${REDDRAGON_CODING_MODEL:-glm-5.3-flash} | 异构安全评审: ${REDDRAGON_SECURITY_MODEL:-qwen4-free}"
+
+(cd orchestrator && npx tsx src/entries/dispatch.ts \
+  --repo-dir "$WORKTREE_DIR" \
+  --trusted-ref "main" \
+  --db-path "$DB_PATH" \
+  --task-id "$TASK_ID" \
+  --objective "$OBJECTIVE" \
+  --adapter "claude-code" \
+  --network "$REDDRAGON_DOCKER_NETWORK")
+
+echo ""
+echo "[pilot] 试跑结束！请用以下命令核验沙箱产出（未推送、未合入 main）："
+echo "  git -C \"${WORKTREE_DIR}\" log -n 2 --stat"
+echo "  ls -la \"${REPO_ROOT}/.reddragon-local/artifacts/${TASK_ID}\""

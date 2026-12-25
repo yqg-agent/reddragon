@@ -12,10 +12,18 @@ rd_init_env() {
   mkdir -p "$RD_ARTIFACTS_DIR"
   cd "$RD_REPO_DIR"
 
-  # 强制关闭常见 CLI 遥测与非必要外连，满足数据不出境要求
+  # 强制关闭常见 CLI 遥测与非必要外连
   export DO_NOT_TRACK=1
   export DISABLE_TELEMETRY=1
   export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+
+  # 将编排器注入的通用网关变量映射给 Claude Code CLI（不打印任何凭证值）
+  if [[ -n "${LLM_GATEWAY_URL:-}" && -z "${ANTHROPIC_BASE_URL:-}" ]]; then
+    export ANTHROPIC_BASE_URL="$LLM_GATEWAY_URL"
+  fi
+  if [[ -n "${LLM_TASK_TOKEN:-}" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
+    export ANTHROPIC_API_KEY="$LLM_TASK_TOKEN"
+  fi
 
   git config --global --add safe.directory "$RD_REPO_DIR"
   git config user.name "reddragon-sandbox"

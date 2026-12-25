@@ -213,19 +213,44 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     budgets: { max_wall_time_sec: 1800, max_turns: 40, max_cost_usd: 5.0 },
   };
 
+  const codingModel = process.env.REDDRAGON_CODING_MODEL ?? "glm-5.3-flash";
+  const bugModel = process.env.REDDRAGON_BUG_MODEL ?? "glm-5.3-flash";
+  const voterModel = process.env.REDDRAGON_VOTER_MODEL ?? "glm-5.3-flash";
+  const securityModel = process.env.REDDRAGON_SECURITY_MODEL ?? "qwen4-free";
+  const hasRealGateway = !dryRun && Boolean(process.env.ZHIPU_API_KEY || process.env.LLM_API_KEY);
+
   runDispatch({
     repoDir,
     trustedRef,
     dbPath: parseArg("--db-path") ?? join(repoDir, ".reddragon-local", "state.db"),
     archiveRootDir: join(repoDir, ".reddragon-local", "artifacts"),
     adapterName: parseArg("--adapter") ?? "claude-code",
+    dockerNetwork: parseArg("--network") ?? process.env.REDDRAGON_DOCKER_NETWORK,
     task,
     dryRun,
+    gateway: hasRealGateway
+      ? {
+          baseUrl: process.env.LLM_GATEWAY_URL ?? "http://reddragon-llm-gateway:8080",
+          apiKey: process.env.LLM_API_KEY,
+          ephemeralTaskToken: process.env.LLM_TASK_TOKEN,
+          routes: {
+            "glm-5.3-flash": {
+              baseUrl:
+                process.env.ZHIPU_OPENAI_BASE_URL ?? "https://open.bigmodel.cn/api/coding/paas/v4",
+              apiKeyEnv: "ZHIPU_API_KEY",
+            },
+            "qwen4-free": {
+              baseUrl: process.env.OMLX_BASE_URL ?? "http://127.0.0.1:8008",
+              apiKeyEnv: "OMLX_API_KEY",
+            },
+          },
+        }
+      : undefined,
     models: {
-      defaultCodingModelId: process.env.REDDRAGON_CODING_MODEL ?? "glm-5.3-flash",
-      bugScannerModelId: process.env.REDDRAGON_BUG_MODEL ?? "glm-5.3-flash",
-      voterModelId: process.env.REDDRAGON_VOTER_MODEL ?? "glm-5.3-flash",
-      securityReviewerModelId: process.env.REDDRAGON_SECURITY_MODEL ?? "qwen4-free",
+      defaultCodingModelId: codingModel,
+      bugScannerModelId: bugModel,
+      voterModelId: voterModel,
+      securityReviewerModelId: securityModel,
     },
   })
     .then((outcome) => {
