@@ -128,6 +128,17 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
               policy,
               securityPolicy,
             });
+            store.appendAuditEvent(cfg.task.task_id, "DUAL_REVIEW_RESULT", {
+              headSha: report.headSha,
+              diffRange: report.diffRange,
+              incremental: report.incremental,
+              passed: report.passed,
+              summary: report.summary,
+              matchedReliabilityRules: report.matchedReliabilityRules,
+              modelsUsed: report.modelsUsed,
+              blockingCount: report.blockingFindings.length,
+              observedCount: report.observedFindings.length,
+            });
             return {
               passed: report.passed,
               blockingMessages: report.blockingFindings.map(

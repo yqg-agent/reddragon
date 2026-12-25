@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { runDispatch } from "../src/entries/dispatch.js";
+import { SqliteStateStore } from "../src/store/sqlite-store.js";
 import type { EscalationCardPayload, TaskInput } from "../src/types.js";
 
 function git(cwd: string, args: string[]): string {
@@ -124,5 +125,23 @@ describe("dispatch 端到端闭环联调测试", () => {
     assert.equal(outcome.riskLevel, "L1");
     assert.equal(cards.length, 1);
     assert.equal(cards[0]?.trigger, "APPROVAL_REQUIRED");
+
+    const verifyStore = new SqliteStateStore(join(stateDir, "state.db"));
+    try {
+      const reviewEvt = verifyStore
+        .listAuditEvents("RD-E2E-01")
+        .find((e) => e.event_type === "DUAL_REVIEW_RESULT");
+      assert.ok(reviewEvt);
+      const payload = reviewEvt.payload as {
+        passed: boolean;
+        summary: string;
+        modelsUsed: { securityReviewer?: string };
+      };
+      assert.equal(payload.passed, true);
+      assert.equal(payload.summary, "0 Important / 0 Nit / 0 Pre-existing");
+      assert.equal(payload.modelsUsed.securityReviewer, "qwen4-free");
+    } finally {
+      verifyStore.close();
+    }
   });
 });
