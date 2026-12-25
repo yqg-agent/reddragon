@@ -171,6 +171,9 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
       "--read-only",
       "--tmpfs",
       "/tmp:rw,noexec,nosuid,size=1g",
+      // 为只读根文件系统下的 git config --global 与 Agent CLI 缓存提供一次性内存 HOME，容器销毁即清空
+      "-e",
+      "HOME=/tmp",
       `--cpus=${this.opts.cpus ?? "4"}`,
       `--memory=${this.opts.memory ?? "8g"}`,
       `--pids-limit=${this.opts.pidsLimit ?? 256}`,

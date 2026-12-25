@@ -1,12 +1,18 @@
 # RedDragon 零凭据通用沙箱基础镜像
-# 生产环境请将基础镜像固定到经安全扫描与审批的完整 sha256 Digest
-FROM node:22-slim
+# 生产环境请将基础镜像与 Agent CLI 版本固定到经安全扫描与审批的版本/sha256 Digest
+ARG NODE_BASE_IMAGE=node:22-slim
+FROM ${NODE_BASE_IMAGE}
 
-# 强制关闭常见 CLI 遥测与非必要外连，满足数据不出境要求
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ARG INSTALL_CLAUDE_CODE=true
+ARG CLAUDE_CODE_VERSION=latest
+
+# 强制关闭常见 CLI 遥测与非必要外连，确保所有模型调用仅经由受控网关
 ENV DO_NOT_TRACK=1 \
     DISABLE_TELEMETRY=1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
     NO_PROXY=localhost,127.0.0.1,reddragon-llm-gateway
 
 # 仅安装基础检索与执行工具；严禁在镜像内预置任何 SSH Key、Git Token 或 API Key
@@ -19,9 +25,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
+# 按需安装 Claude Code CLI（通过构建参数控制，便于后续扩展其他执行器）
+RUN if [ "$INSTALL_CLAUDE_CODE" = "true" ]; then \
+      npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+      && npm cache clean --force; \
+    fi
+
 # 预置适配器脚本（只读）
 COPY harness/adapters /opt/reddragon/adapters
-RUN chmod 755 /opt/reddragon/adapters/*/run.sh
+RUN chmod 755 /opt/reddragon/adapters/_common.sh /opt/reddragon/adapters/*/run.sh
 
 # 使用非 root 用户（运行时由 Docker --user 映射为宿主机 UID:GID）
 USER node
