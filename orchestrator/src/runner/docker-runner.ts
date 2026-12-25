@@ -1,0 +1,276 @@
+import { execFileSync, spawn } from "node:child_process";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { safeGit } from "../policy/trusted-policy.js";
+import type {
+  AgentSandboxRunner,
+  SandboxExecutionResult,
+  TaskInput,
+  ToolchainProfile,
+  UntrustedTaskResult,
+} from "../types.js";
+import { buildSafeLogExcerpt, redactSecrets } from "./redact.js";
+
+export interface DockerRunnerOptions {
+  /** 隔离内部网络（默认 DENY ALL，仅可访问受控正向代理与私有化 LLM 网关） */
+  network: string;
+  repoWorktreeDir: string;
+  archiveRootDir: string;
+  trustedRef?: string;
+  egressProxyUrl?: string;
+  llmGatewayUrl?: string;
+  ephemeralTaskToken?: string;
+  hostUid?: number;
+  hostGid?: number;
+  cpus?: string;
+  memory?: string;
+  pidsLimit?: number;
+  /** 可选：向宿主机查询当前 LLM 网关真实审计信息的钩子 */
+  resolveAuthoritativeFacts?: (
+    taskId: string,
+    runAttempt: number
+  ) => Promise<SandboxExecutionResult["authoritativeFacts"]>;
+}
+
+/** 从受保护主干导出到只读快照目录的文件（保留原始相对目录层级） */
+const TRUSTED_POLICY_FILES = [
+  "AGENTS.md",
+  "REVIEW.md",
+  "policies/risk-policy.yaml",
+  "policies/security-policy.yaml",
+  "policies/reliability-checklist.yaml",
+  ".reddragon/toolchain.yaml",
+];
+
+/**
+ * 零凭据 Docker 沙箱运行器：
+ * 1. 保留目录层级导出受保护主干快照（:ro）；
+ * 2. 注入 NO_PROXY 与禁遥测变量，确保数据不出境且不绕过内部网关；
+ * 3. 超时后强杀容器并返回标准退出码 30；
+ * 4. 清理临时目录前先脱敏归档 artifacts/，供下轮自愈与飞书卡片引用。
+ */
+export class DockerSandboxRunner implements AgentSandboxRunner {
+  private readonly trustedRef: string;
+
+  constructor(private readonly opts: DockerRunnerOptions) {
+    this.trustedRef = opts.trustedRef ?? "origin/main";
+  }
+
+  async run(
+    adapterName: string,
+    toolchain: ToolchainProfile,
+    task: TaskInput
+  ): Promise<SandboxExecutionResult> {
+    const runRoot = mkdtempSync(join(tmpdir(), `rd-${task.task_id}-`));
+    const ioDir = join(runRoot, "io");
+    const policyDir = join(runRoot, "policy");
+    const artifactsDir = join(ioDir, "artifacts");
+    mkdirSync(artifactsDir, { recursive: true });
+    mkdirSync(policyDir, { recursive: true });
+
+    writeFileSync(join(ioDir, "task.json"), JSON.stringify(task, null, 2), "utf-8");
+    writeFileSync(join(ioDir, "toolchain.json"), JSON.stringify(toolchain, null, 2), "utf-8");
+    this.exportTrustedPolicySnapshot(policyDir);
+
+    const safeId = task.task_id.toLowerCase().replace(/[^a-z0-9-]/g, "");
+    const containerName = `rd-${safeId}-${task.run_attempt}-${Date.now()}`;
+    const args = this.buildDockerArgs(containerName, adapterName, toolchain.image, ioDir, policyDir);
+
+    try {
+      const { exitCode, stderr, timedOut } = await this.spawnWithTimeout(
+        "docker",
+        args,
+        containerName,
+        task.budgets.max_wall_time_sec * 1000
+      );
+
+      // 无论退出码为何值，先脱敏归档产物再清理临时目录
+      const archivedDir = this.archiveArtifacts(task, artifactsDir, stderr);
+      const logExcerpt = this.buildExcerpt(artifactsDir, stderr);
+
+      if (timedOut) {
+        return {
+          exitCode: 30,
+          untrustedResult: null,
+          stderr: redactSecrets(`容器执行超过预算时间 (${task.budgets.max_wall_time_sec}s)，已强制终止。\n${stderr}`),
+          archivedArtifactsDir: archivedDir,
+          logExcerpt,
+        };
+      }
+
+      const resultPath = join(ioDir, "result.json");
+      let parsed: UntrustedTaskResult | null = null;
+      if (existsSync(resultPath)) {
+        try {
+          parsed = JSON.parse(readFileSync(resultPath, "utf-8")) as UntrustedTaskResult;
+        } catch {
+          parsed = null;
+        }
+      }
+
+      const authoritativeFacts = this.opts.resolveAuthoritativeFacts
+        ? await this.opts.resolveAuthoritativeFacts(task.task_id, task.run_attempt)
+        : undefined;
+
+      return {
+        exitCode,
+        untrustedResult: parsed,
+        stderr: redactSecrets(stderr),
+        archivedArtifactsDir: archivedDir,
+        logExcerpt,
+        authoritativeFacts,
+      };
+    } finally {
+      rmSync(runRoot, { recursive: true, force: true });
+    }
+  }
+
+  /** 按原始相对目录层级导出受保护主干策略文件，杜绝扁平化覆盖 */
+  private exportTrustedPolicySnapshot(policyDir: string): void {
+    for (const relPath of TRUSTED_POLICY_FILES) {
+      try {
+        const content = safeGit(this.opts.repoWorktreeDir, ["show", `${this.trustedRef}:${relPath}`], 15_000);
+        const dest = join(policyDir, relPath);
+        mkdirSync(dirname(dest), { recursive: true });
+        writeFileSync(dest, content, "utf-8");
+      } catch {
+        // 可选策略文件（如未配置的 .reddragon/toolchain.yaml）允许跳过
+      }
+    }
+  }
+
+  /** 构造受限 Docker 启动参数（纯函数便于单测验证） */
+  buildDockerArgs(
+    containerName: string,
+    adapterName: string,
+    image: string,
+    ioDir: string,
+    policyDir: string
+  ): string[] {
+    const uid = this.opts.hostUid ?? process.getuid?.() ?? 1000;
+    const gid = this.opts.hostGid ?? process.getgid?.() ?? 1000;
+
+    const args = [
+      "run",
+      "--rm",
+      "--name",
+      containerName,
+      "--user",
+      `${uid}:${gid}`,
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges",
+      "--read-only",
+      "--tmpfs",
+      "/tmp:rw,noexec,nosuid,size=1g",
+      `--cpus=${this.opts.cpus ?? "4"}`,
+      `--memory=${this.opts.memory ?? "8g"}`,
+      `--pids-limit=${this.opts.pidsLimit ?? 256}`,
+      `--network=${this.opts.network}`,
+      "-e",
+      `ADAPTER_NAME=${adapterName}`,
+      // 强制关闭各类 CLI 遥测与非必要外连，满足数据不出境要求
+      "-e",
+      "DO_NOT_TRACK=1",
+      "-e",
+      "DISABLE_TELEMETRY=1",
+      "-e",
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+      // 强制内部 LLM 网关不经过正向代理
+      "-e",
+      "NO_PROXY=localhost,127.0.0.1,reddragon-llm-gateway",
+      "-v",
+      `${this.opts.repoWorktreeDir}:/workspace/repo:rw`,
+      "-v",
+      `${policyDir}:/workspace/policy:ro`,
+      "-v",
+      `${ioDir}:/workspace/io:rw`,
+    ];
+
+    if (this.opts.egressProxyUrl) {
+      args.push(
+        "-e",
+        `HTTP_PROXY=${this.opts.egressProxyUrl}`,
+        "-e",
+        `HTTPS_PROXY=${this.opts.egressProxyUrl}`
+      );
+    }
+    if (this.opts.llmGatewayUrl) {
+      args.push("-e", `LLM_GATEWAY_URL=${this.opts.llmGatewayUrl}`);
+    }
+    if (this.opts.ephemeralTaskToken) {
+      args.push("-e", `LLM_TASK_TOKEN=${this.opts.ephemeralTaskToken}`);
+    }
+    args.push(image);
+    return args;
+  }
+
+  private archiveArtifacts(task: TaskInput, artifactsDir: string, stderr: string): string {
+    const destDir = join(
+      this.opts.archiveRootDir,
+      task.task_id,
+      `attempt-${task.run_attempt}`
+    );
+    mkdirSync(destDir, { recursive: true });
+    if (existsSync(artifactsDir)) {
+      cpSync(artifactsDir, destDir, { recursive: true });
+    }
+    writeFileSync(join(destDir, "runner-stderr.log"), redactSecrets(stderr), "utf-8");
+    return destDir;
+  }
+
+  private buildExcerpt(artifactsDir: string, stderr: string): string {
+    const verifyLog = join(artifactsDir, "verify.log");
+    const raw = existsSync(verifyLog)
+      ? `${readFileSync(verifyLog, "utf-8")}\n${stderr}`
+      : stderr;
+    return buildSafeLogExcerpt(raw);
+  }
+
+  private spawnWithTimeout(
+    cmd: string,
+    args: string[],
+    containerName: string,
+    timeoutMs: number
+  ): Promise<{ exitCode: number; stderr: string; timedOut: boolean }> {
+    return new Promise((resolve) => {
+      const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+      let stderr = "";
+      let timedOut = false;
+
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf-8");
+      });
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          execFileSync("docker", ["rm", "-f", containerName], {
+            stdio: "ignore",
+            timeout: 15_000,
+          });
+        } catch {
+          child.kill("SIGKILL");
+        }
+      }, timeoutMs);
+
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ exitCode: code ?? 40, stderr, timedOut });
+      });
+
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        resolve({ exitCode: 40, stderr: err.message, timedOut: false });
+      });
+    });
+  }
+}
