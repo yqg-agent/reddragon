@@ -1,0 +1,44 @@
+# RedDragon 受保护主干离线 Semgrep 基础规则集（供 CI --offline 使用，受 CODEOWNERS 锁定）
+rules:
+  - id: reddragon.js.no-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "禁止使用 eval 执行动态代码，存在严重代码注入风险。"
+    pattern: eval(...)
+
+  - id: reddragon.js.no-new-function
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "禁止使用 new Function 动态构造函数，存在代码注入风险。"
+    pattern: new Function(...)
+
+  - id: reddragon.js.no-child-process-exec-var
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "禁止将变量直接传入 exec/execSync（易触发命令注入），请改用 execFile/spawn 参数数组。"
+    pattern-either:
+      - pattern: exec($CMD, ...)
+      - pattern: execSync($CMD, ...)
+    pattern-not-either:
+      - pattern: exec("...", ...)
+      - pattern: execSync("...", ...)
+
+  - id: reddragon.js.no-tls-disable
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "禁止关闭 TLS 证书校验（rejectUnauthorized: false）。"
+    pattern: "{ rejectUnauthorized: false }"
+
+  - id: reddragon.python.no-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: "禁止使用 eval/exec 执行不可信动态代码。"
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+
+  - id: reddragon.python.no-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: "禁止在 subprocess 中使用 shell=True，请使用参数列表传参。"
+    pattern: subprocess.$FUNC(..., shell=True, ...)

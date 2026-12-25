@@ -35,27 +35,42 @@ jobs:
           path: .reddragon-trusted
           persist-credentials: false
 
-      - name: 3. 确定性密钥扫描（Gitleaks）
+      - name: 3. 确定性密钥扫描（Gitleaks - Fail-Closed）
         run: |
+          set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/rd-reports"
-          if command -v gitleaks >/dev/null 2>&1; then
-            gitleaks detect --source=./pr-workspace --no-banner --exit-code=0 \
-              --report-format=json --report-path="${RUNNER_TEMP}/rd-reports/gitleaks.json"
-          else
-            echo "::warning::未安装 gitleaks，跳过密钥扫描报告生成"
-            echo "[]" > "${RUNNER_TEMP}/rd-reports/gitleaks.json"
+          if ! command -v gitleaks >/dev/null 2>&1; then
+            echo "::error::内网 Runner 缺少 gitleaks，安全门禁按 Fail-Closed 阻断！"
+            exit 1
+          fi
+          set +e
+          gitleaks detect --source=./pr-workspace --no-banner \
+            --report-format=json --report-path="${RUNNER_TEMP}/rd-reports/gitleaks.json"
+          GL_EXIT=$?
+          set -e
+          # gitleaks 约定：0=无泄漏，1=检出泄漏（交由 ci-entry 统一阻断并上报），>=2=工具异常
+          if [[ "$GL_EXIT" -ne 0 && "$GL_EXIT" -ne 1 ]]; then
+            echo "::error::gitleaks 执行异常 (exit=${GL_EXIT})，阻断流程！"
+            exit "$GL_EXIT"
           fi
 
-      - name: 4. 确定性 SAST 扫描（Semgrep 离线规则）
+      - name: 4. 确定性 SAST 扫描（Semgrep 离线规则 - Fail-Closed）
         run: |
+          set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/rd-reports"
-          if command -v semgrep >/dev/null 2>&1; then
-            semgrep scan --metrics=off --json --output="${RUNNER_TEMP}/rd-reports/semgrep.json" \
-              --config=auto ./pr-workspace || true
-          else
-            echo "::warning::未安装 semgrep，跳过 SAST 报告生成"
-            echo '{"results":[]}' > "${RUNNER_TEMP}/rd-reports/semgrep.json"
+          if ! command -v semgrep >/dev/null 2>&1; then
+            echo "::error::内网 Runner 缺少 semgrep，安全门禁按 Fail-Closed 阻断！"
+            exit 1
           fi
+          OFFLINE_RULES=".reddragon-trusted/policies/semgrep"
+          if [[ ! -d "$OFFLINE_RULES" ]]; then
+            echo "::error::缺少受保护主干离线 Semgrep 规则目录: ${OFFLINE_RULES}"
+            exit 1
+          fi
+          # 不加 --error 时，semgrep 检出漏洞返回 0 并写入 JSON 报告；发生崩溃或配置错误返回非 0 直接阻断
+          semgrep scan --metrics=off --offline \
+            --json --output="${RUNNER_TEMP}/rd-reports/semgrep.json" \
+            --config="$OFFLINE_RULES" ./pr-workspace
 
       - name: 5. 运行可信门禁（使用主干策略与宿主机三点 Diff）
         working-directory: .reddragon-trusted/orchestrator
