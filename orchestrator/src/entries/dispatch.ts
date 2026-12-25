@@ -1,0 +1,233 @@
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  collectChangedFiles,
+  loadTrustedPolicy,
+  loadTrustedSecurityPolicy,
+  safeGit,
+} from "../policy/trusted-policy.js";
+import { DualReviewEngine, type LlmReviewClient } from "../reviewers/dual-review.js";
+import { CompliantGatewayReviewClient } from "../reviewers/gateway-client.js";
+import { DockerSandboxRunner } from "../runner/docker-runner.js";
+import { RedDragonOrchestrator, type RunOutcome } from "../state-machine.js";
+import { SqliteStateStore } from "../store/sqlite-store.js";
+import type { AgentSandboxRunner, HumanNotifier, TaskInput } from "../types.js";
+
+export interface DispatchConfig {
+  repoDir: string;
+  trustedRef: string;
+  dbPath: string;
+  archiveRootDir: string;
+  adapterName: string;
+  task: TaskInput;
+  /** 可选注入，用于本地 dry-run 或集成测试 */
+  runner?: AgentSandboxRunner;
+  notifier?: HumanNotifier;
+  llmClient?: LlmReviewClient;
+  /** 模型配置（必须全部位于私有化/境内合规白名单） */
+  models: {
+    defaultCodingModelId: string;
+    bugScannerModelId: string;
+    voterModelId: string;
+    securityReviewerModelId: string;
+  };
+  gateway?: {
+    baseUrl: string;
+    apiKey: string;
+    egressProxyUrl?: string;
+    ephemeralTaskToken?: string;
+  };
+  dockerNetwork?: string;
+  /** 仅本地干跑，不调用外部 LLM / 飞书 / Docker */
+  dryRun?: boolean;
+}
+
+/**
+ * 为指定任务创建隔离 Git Worktree（确保并行任务不污染主工作区）。
+ */
+export function prepareTaskWorktree(params: {
+  repoDir: string;
+  worktreeDir: string;
+  baseRef: string;
+  workBranch: string;
+}): string {
+  mkdirSync(dirname(params.worktreeDir), { recursive: true });
+  safeGit(params.repoDir, ["worktree", "add", "-B", params.workBranch, params.worktreeDir, params.baseRef]);
+  return safeGit(params.worktreeDir, ["rev-parse", "HEAD"]).trim();
+}
+
+/**
+ * 端到端任务派发总入口（将所有核心模块串成完整闭环）：
+ * 1. 从受保护主干加载 risk-policy.yaml 与 security-policy.yaml；
+ * 2. 初始化 SQLite 持久化状态机（WAL 模式）；
+ * 3. 接线 Docker 沙箱（或注入 runner）、合规私有化 LLM 双轨评审与飞书通知；
+ * 4. 返回完整执行结果（始终关闭数据库连接）。
+ */
+export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
+  const policy = loadTrustedPolicy(cfg.repoDir, cfg.trustedRef);
+  const securityPolicy = loadTrustedSecurityPolicy(cfg.repoDir, cfg.trustedRef);
+
+  mkdirSync(dirname(cfg.dbPath), { recursive: true });
+  const store = new SqliteStateStore(cfg.dbPath);
+
+  try {
+    const notifier: HumanNotifier =
+      cfg.notifier ?? {
+        sendEscalationCard: async (payload) => {
+          console.log(`[dispatch:notifier] ${payload.trigger} | ${payload.taskId} | ${payload.summary}`);
+        },
+      };
+
+    const runner: AgentSandboxRunner = cfg.runner ?? buildDefaultRunner(cfg);
+
+    const llmClient: LlmReviewClient | null =
+      cfg.llmClient ??
+      (cfg.dryRun || !cfg.gateway
+        ? null
+        : new CompliantGatewayReviewClient({
+            baseUrl: cfg.gateway.baseUrl,
+            apiKey: cfg.gateway.apiKey,
+            securityPolicy,
+          }));
+
+    const reviewEngine = llmClient
+      ? new DualReviewEngine({
+          llm: llmClient,
+          bugScannerModelId: cfg.models.bugScannerModelId,
+          voterModelId: cfg.models.voterModelId,
+          securityReviewerModelId: cfg.models.securityReviewerModelId,
+        })
+      : null;
+
+    const orchestrator = new RedDragonOrchestrator({
+      repoDir: cfg.repoDir,
+      adapterName: cfg.adapterName,
+      trustedRef: cfg.trustedRef,
+      policy,
+      store,
+      runner,
+      notifier,
+      runDualReview: reviewEngine
+        ? async ({ baseSha, headSha, previousDiffBaseSha, riskLevel, codingModel }) => {
+            const changed = collectChangedFiles(cfg.repoDir, baseSha, headSha).map((e) => e.path);
+            const report = await reviewEngine.run({
+              repoDir: cfg.repoDir,
+              trustedRef: cfg.trustedRef,
+              baseSha,
+              headSha,
+              previousReviewedSha: previousDiffBaseSha,
+              riskLevel,
+              codingModelId: codingModel ?? cfg.models.defaultCodingModelId,
+              changedFiles: changed,
+              policy,
+              securityPolicy,
+            });
+            return {
+              passed: report.passed,
+              blockingMessages: report.blockingFindings.map(
+                (f) => `[${f.track}][${f.severity}] ${f.file}:${f.line} ${f.title} — ${f.suggestion}`
+              ),
+            };
+          }
+        : undefined,
+    });
+
+    return await orchestrator.execute(cfg.task);
+  } finally {
+    store.close();
+  }
+}
+
+function buildDefaultRunner(cfg: DispatchConfig): AgentSandboxRunner {
+  if (cfg.dryRun) {
+    return {
+      run: async () => ({
+        exitCode: 0,
+        untrustedResult: null,
+        stderr: "[dry-run] 跳过真实 Docker 容器执行",
+      }),
+    };
+  }
+  return new DockerSandboxRunner({
+    network: cfg.dockerNetwork ?? "sandbox-isolated",
+    repoWorktreeDir: cfg.repoDir,
+    archiveRootDir: cfg.archiveRootDir,
+    trustedRef: cfg.trustedRef,
+    egressProxyUrl: cfg.gateway?.egressProxyUrl,
+    llmGatewayUrl: cfg.gateway?.baseUrl,
+    ephemeralTaskToken: cfg.gateway?.ephemeralTaskToken,
+  });
+}
+
+function parseArg(name: string): string | undefined {
+  const idx = process.argv.indexOf(name);
+  if (idx === -1) return undefined;
+  return process.argv[idx + 1];
+}
+
+// 命令行直接执行入口
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const repoDir = parseArg("--repo-dir") ?? process.cwd();
+  const taskId = parseArg("--task-id") ?? `RD-LOCAL-${Date.now()}`;
+  const objective = parseArg("--objective") ?? "本地 dry-run 验证任务";
+  const trustedRef = parseArg("--trusted-ref") ?? "origin/main";
+  const dryRun = process.argv.includes("--dry-run");
+  const baseSha = safeGit(repoDir, ["rev-parse", "HEAD"]).trim();
+
+  const task: TaskInput = {
+    schema_version: "2.0",
+    task_id: taskId,
+    run_attempt: 1,
+    mode: "IMPLEMENT",
+    initiator: {
+      user_id: process.env.USER ?? "cli-user",
+      trusted_author: true,
+      source: "cli",
+      source_ref: "dispatch-cli",
+    },
+    repo: {
+      name: parseArg("--repo-name") ?? "yqg-agent/reddragon",
+      base_branch: "main",
+      base_sha: baseSha,
+      work_branch: `agent/${taskId.toLowerCase()}`,
+    },
+    estimated_risk_level: "L1",
+    objective,
+    acceptance_criteria: [],
+    feedback_context: {
+      stage: null,
+      previous_diff_base_sha: null,
+      items: [],
+      log_excerpt_path: null,
+    },
+    constraints: {
+      allowed_paths: ["src", "doc"],
+      forbidden_paths: [],
+      verify_command: "/workspace/policy/skills/verify/run.sh",
+    },
+    budgets: { max_wall_time_sec: 1800, max_turns: 40, max_cost_usd: 5.0 },
+  };
+
+  runDispatch({
+    repoDir,
+    trustedRef,
+    dbPath: parseArg("--db-path") ?? join(repoDir, ".reddragon-local", "state.db"),
+    archiveRootDir: join(repoDir, ".reddragon-local", "artifacts"),
+    adapterName: parseArg("--adapter") ?? "claude-code",
+    task,
+    dryRun,
+    models: {
+      defaultCodingModelId: process.env.REDDRAGON_CODING_MODEL ?? "onprem-deepseek-coder",
+      bugScannerModelId: process.env.REDDRAGON_BUG_MODEL ?? "onprem-qwen-coder",
+      voterModelId: process.env.REDDRAGON_VOTER_MODEL ?? "onprem-qwen-coder",
+      securityReviewerModelId: process.env.REDDRAGON_SECURITY_MODEL ?? "onprem-qwen-coder",
+    },
+  })
+    .then((outcome) => {
+      console.log(JSON.stringify(outcome, null, 2));
+    })
+    .catch((err) => {
+      console.error("[dispatch] 执行失败:", err instanceof Error ? err.message : err);
+      process.exit(1);
+    });
+}
