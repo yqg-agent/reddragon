@@ -17,9 +17,10 @@ trusted_policy_origin:
 
 # 仅在此集合内的可信作者才允许走 L0 免人工审批通道（Bot 账号严禁加入）
 trusted_authors:
-  teams:
-    - "reddragon-maintainers"
-  users: []
+  teams: []
+  users:
+    - "Yqghlx"
+    - "yqg-agent"
   allow_bots: []
 
 # 阶段独立预算与默认重试参数

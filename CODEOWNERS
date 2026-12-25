@@ -1,17 +1,17 @@
-# RedDragon 受保护路径所有权（请按实际团队 GitHub Handle / Team 替换）
+# RedDragon 受保护路径所有权（yqg-agent 为个人账号，暂无 Org Team，先指定两名协作者）
 # 受保护策略、规则与指令单一事实源
-/AGENTS.md                   @yqg-agent/reddragon-maintainers
-/REVIEW.md                   @yqg-agent/reddragon-maintainers
-/CODEOWNERS                  @yqg-agent/reddragon-maintainers
-/policies/                   @yqg-agent/reddragon-maintainers @yqg-agent/security-leads
-/.reddragon/                 @yqg-agent/reddragon-maintainers
+/AGENTS.md                   @Yqghlx @yqg-agent
+/REVIEW.md                   @Yqghlx @yqg-agent
+/CODEOWNERS                  @Yqghlx @yqg-agent
+/policies/                   @Yqghlx @yqg-agent
+/.reddragon/                 @Yqghlx @yqg-agent
 
 # CI 工作流与自动化门禁脚本（严禁 PR 自行放宽）
-/.github/workflows/          @yqg-agent/reddragon-maintainers @yqg-agent/security-leads
-/harness/sandbox/            @yqg-agent/reddragon-maintainers @yqg-agent/security-leads
-/harness/prompt-audit/       @yqg-agent/reddragon-maintainers
-/skills/verify/              @yqg-agent/reddragon-maintainers
+/.github/workflows/          @Yqghlx @yqg-agent
+/harness/sandbox/            @Yqghlx @yqg-agent
+/harness/prompt-audit/       @Yqghlx @yqg-agent
+/skills/verify/              @Yqghlx @yqg-agent
 
 # 核心安全与权限逻辑
-/orchestrator/src/policy/    @yqg-agent/reddragon-maintainers @yqg-agent/security-leads
-/orchestrator/src/hitl/      @yqg-agent/reddragon-maintainers @yqg-agent/security-leads
+/orchestrator/src/policy/    @Yqghlx @yqg-agent
+/orchestrator/src/hitl/      @Yqghlx @yqg-agent
