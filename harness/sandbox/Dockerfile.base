@@ -1,0 +1,30 @@
+# RedDragon 零凭据通用沙箱基础镜像
+# 生产环境请将基础镜像固定到经安全扫描与审批的完整 sha256 Digest
+FROM node:22-slim
+
+# 强制关闭常见 CLI 遥测与非必要外连，满足数据不出境要求
+ENV DO_NOT_TRACK=1 \
+    DISABLE_TELEMETRY=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NO_PROXY=localhost,127.0.0.1,reddragon-llm-gateway
+
+# 仅安装基础检索与执行工具；严禁在镜像内预置任何 SSH Key、Git Token 或 API Key
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bash \
+      ca-certificates \
+      curl \
+      git \
+      jq \
+      ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+
+# 预置适配器脚本（只读）
+COPY harness/adapters /opt/reddragon/adapters
+RUN chmod 755 /opt/reddragon/adapters/*/run.sh
+
+# 使用非 root 用户（运行时由 Docker --user 映射为宿主机 UID:GID）
+USER node
+WORKDIR /workspace/repo
+
+ENTRYPOINT ["/bin/bash", "-c", "exec /opt/reddragon/adapters/${ADAPTER_NAME}/run.sh"]
