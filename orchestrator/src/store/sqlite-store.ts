@@ -278,6 +278,21 @@ export class SqliteStateStore {
     return Number(row.cnt);
   }
 
+  /** 查询某一 Commit SHA 与阶段下已投同意票的审批人与角色列表（用于 L2 角色隔离校验） */
+  listApprovedRecords(
+    taskId: string,
+    headSha: string,
+    stage: "MERGE" | "PROD_DEPLOY"
+  ): Array<{ approver_id: string; role: string }> {
+    return this.db
+      .prepare(`
+        SELECT approver_id, role
+        FROM approvals
+        WHERE task_id = ? AND head_sha = ? AND stage = ? AND decision = 'APPROVE'
+      `)
+      .all(taskId, headSha, stage) as Array<{ approver_id: string; role: string }>;
+  }
+
   /** 记录人类告警豁免审计信息 */
   recordWaiver(record: WaiverRecord): void {
     this.db

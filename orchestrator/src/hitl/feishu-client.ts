@@ -29,6 +29,9 @@ const RISK_TEMPLATE: Record<RiskLevel, string> = {
   L2: "red",
 };
 
+/** 仅允许常规审批与阶段放行卡片渲染批准按钮，异常升级卡片严禁提供审批入口 */
+const APPROVABLE_TRIGGERS = new Set(["APPROVAL_REQUIRED", "STAGE_CONFIRM_REQUIRED"]);
+
 /**
  * 飞书自建应用客户端：
  * 1. tenant_access_token 内存缓存，提前 5 分钟刷新；
@@ -163,35 +166,36 @@ export class FeishuAppNotifier implements HumanNotifier {
     ];
 
     if (mode === "ACTIVE") {
-      elements.push({
-        tag: "action",
-        actions: [
-          {
-            tag: "button",
-            text: { tag: "plain_text", content: "批准合并/放行" },
-            type: "primary",
-            value: { ...metaValue, action: "APPROVE" },
-          },
-          {
-            tag: "button",
-            text: { tag: "plain_text", content: "要求返工" },
-            type: "default",
-            value: { ...metaValue, action: "REQUEST_REWORK" },
-          },
-          {
-            tag: "button",
-            text: { tag: "plain_text", content: "人工接管" },
-            type: "default",
-            value: { ...metaValue, action: "TAKE_OVER" },
-          },
-          {
-            tag: "button",
-            text: { tag: "plain_text", content: "关闭 PR" },
-            type: "danger",
-            value: { ...metaValue, action: "CLOSE_PR" },
-          },
-        ],
-      });
+      const actions: Array<Record<string, unknown>> = [];
+      if (APPROVABLE_TRIGGERS.has(payload.trigger)) {
+        actions.push({
+          tag: "button",
+          text: { tag: "plain_text", content: "批准合并/放行" },
+          type: "primary",
+          value: { ...metaValue, action: "APPROVE" },
+        });
+      }
+      actions.push(
+        {
+          tag: "button",
+          text: { tag: "plain_text", content: "要求返工" },
+          type: "default",
+          value: { ...metaValue, action: "REQUEST_REWORK" },
+        },
+        {
+          tag: "button",
+          text: { tag: "plain_text", content: "人工接管" },
+          type: "default",
+          value: { ...metaValue, action: "TAKE_OVER" },
+        },
+        {
+          tag: "button",
+          text: { tag: "plain_text", content: "关闭 PR" },
+          type: "danger",
+          value: { ...metaValue, action: "CLOSE_PR" },
+        }
+      );
+      elements.push({ tag: "action", actions });
     }
 
     return {

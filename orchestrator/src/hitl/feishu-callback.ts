@@ -170,17 +170,51 @@ export class FeishuCallbackHandler {
     const requiredApprovals = Math.max(1, levelPolicy.required_human_approvals);
 
     if (value.action === "APPROVE") {
-      // L2 必须满足角色授权（模块 Owner 或安全/架构负责人）
-      const primaryRole = user.roles[0] ?? "viewer";
-      if (
-        levelPolicy.approver_roles.length > 0 &&
-        !user.roles.some((r) => levelPolicy.approver_roles.includes(r))
-      ) {
+      // P0-2：强制校验任务状态，严禁 ESCALATED / CLOSED / REJECTED 等异常拦截态被审批放行
+      const allowedStates =
+        stage === "PROD_DEPLOY"
+          ? new Set(["HUMAN_GATE", "PROD_APPROVAL"])
+          : new Set(["HUMAN_GATE"]);
+
+      if (!allowedStates.has(task.state)) {
+        this.opts.store.appendAuditEvent(task.task_id, "CALLBACK_REJECTED", {
+          reason: "INVALID_STATE_FOR_APPROVAL",
+          currentState: task.state,
+          stage,
+          openId,
+        });
         return {
           httpStatus: 200,
-          body: toast("error", `权限不足：该风险等级要求角色 [${levelPolicy.approver_roles.join("/")}]。`),
+          body: toast(
+            "error",
+            `当前任务状态为 ${task.state}，不允许直接批准合并/放行，请先排查异常或选择返工/接管。`
+          ),
         };
       }
+
+      // 校验角色授权：优先选取命中必需列表且当前尚未被覆盖的角色
+      const requiredRoles = levelPolicy.approver_roles ?? [];
+      const existingApprovals = this.opts.store.listApprovedRecords(
+        task.task_id,
+        task.head_sha,
+        stage
+      );
+      const coveredRoles = new Set(existingApprovals.map((a) => a.role));
+
+      const authorizedUserRoles =
+        requiredRoles.length > 0
+          ? user.roles.filter((r) => requiredRoles.includes(r))
+          : [user.roles[0] ?? "viewer"];
+
+      if (requiredRoles.length > 0 && authorizedUserRoles.length === 0) {
+        return {
+          httpStatus: 200,
+          body: toast("error", `权限不足：该风险等级要求角色 [${requiredRoles.join("/")}]。`),
+        };
+      }
+
+      const assignedRole =
+        authorizedUserRoles.find((r) => !coveredRoles.has(r)) ?? authorizedUserRoles[0]!;
 
       const inserted = this.opts.store.recordApproval({
         task_id: task.task_id,
@@ -188,7 +222,7 @@ export class FeishuCallbackHandler {
         stage,
         approver_id: user.githubLogin,
         feishu_open_id: openId,
-        role: primaryRole,
+        role: assignedRole,
         decision: "APPROVE",
         comment: value.comment ?? "",
       });
@@ -196,15 +230,29 @@ export class FeishuCallbackHandler {
         return { httpStatus: 200, body: toast("info", "你已对当前 Commit 投过同意票。") };
       }
 
-      const count = this.opts.store.countApprovals(task.task_id, task.head_sha, stage);
+      // P0-5：同时校验独立审批总数与必需角色覆盖（防止两名同角色人员绕过 L2 安全/架构审批）
+      const allApprovals = this.opts.store.listApprovedRecords(
+        task.task_id,
+        task.head_sha,
+        stage
+      );
+      const count = allApprovals.length;
+      const nowCoveredRoles = new Set(allApprovals.map((a) => a.role));
+      const missingRoles =
+        requiredApprovals > 1
+          ? requiredRoles.filter((role) => !nowCoveredRoles.has(role))
+          : [];
+
       this.opts.store.appendAuditEvent(task.task_id, "APPROVAL_RECORDED", {
         stage,
         approver: user.githubLogin,
+        role: assignedRole,
         count,
         requiredApprovals,
+        missingRoles,
       });
 
-      if (count >= requiredApprovals) {
+      if (count >= requiredApprovals && missingRoles.length === 0) {
         if (stage === "PROD_DEPLOY") {
           await this.opts.onProdReleaseApproved?.(task.task_id, task.head_sha, user.githubLogin);
           return {
@@ -220,9 +268,14 @@ export class FeishuCallbackHandler {
         };
       }
 
+      const missingHint =
+        missingRoles.length > 0 ? `，仍缺少角色 [${missingRoles.join(", ")}] 审批` : "";
       return {
         httpStatus: 200,
-        body: toast("success", `已记录你的审批（${count}/${requiredApprovals}），等待剩余审批人确认。`),
+        body: toast(
+          "success",
+          `已记录你的审批（${count}/${requiredApprovals}${missingHint}），等待剩余审批人确认。`
+        ),
       };
     }
 
