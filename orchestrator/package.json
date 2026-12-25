@@ -1,0 +1,23 @@
+{
+  "name": "@reddragon/orchestrator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "lint:prompt": "node ../harness/prompt-audit/lint-agents.mjs ../AGENTS.md ../REVIEW.md"
+  },
+  "dependencies": {
+    "minimatch": "^11.0.23",
+    "yaml": "^2.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
