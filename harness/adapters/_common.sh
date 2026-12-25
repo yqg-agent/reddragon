@@ -101,17 +101,30 @@ rd_verify_commit_and_report() {
   local agent_err="$2"
   local verify_exit=0
 
-  if [[ -n "$RD_VERIFY_CMD" && -x "$RD_VERIFY_CMD" ]]; then
+  # P0-1：只要配置了验证命令，脚本缺失或不可执行必须 Fail-Closed（退出码 40），严禁静默放行
+  if [[ -n "$RD_VERIFY_CMD" ]]; then
+    if [[ ! -x "$RD_VERIFY_CMD" ]]; then
+      echo "验证脚本不存在或不可执行 (Fail-Closed): $RD_VERIFY_CMD" >> "$agent_err"
+      exit 40
+    fi
     set +e
     "$RD_VERIFY_CMD" > "${RD_ARTIFACTS_DIR}/verify.log" 2>&1
     verify_exit=$?
     set -e
   fi
 
-  # 安全暂存：剔除敏感凭证文件与超过 5MB 的超大临时产物
-  while IFS= read -r -d '' file; do
+  # 纯 Bash 解析 git status --porcelain -z（兼容 Debian 默认 mawk 及重命名条目）
+  while IFS= read -r -d '' entry; do
+    local status_xy="${entry:0:2}"
+    local file="${entry:3}"
+
+    # 重命名/复制条目后紧跟一条 NUL 分隔的原路径记录，须先消费掉防止错位
+    if [[ "$status_xy" == *R* || "$status_xy" == *C* ]]; then
+      IFS= read -r -d '' _orig_file || true
+    fi
+
     case "$file" in
-      .env|.env.*|*.pem|*.key|*.db|*.db-wal|*.db-shm)
+      .env|.env.*|*/.env|*/.env.*|*.pem|*.key|*.db|*.db-wal|*.db-shm)
         continue
         ;;
     esac
@@ -124,7 +137,7 @@ rd_verify_commit_and_report() {
       fi
     fi
     git add -- "$file"
-  done < <(git status --porcelain -z | awk 'BEGIN{RS="\0"; ORS="\0"} {print substr($0,4)}')
+  done < <(git status --porcelain -z)
 
   if ! git diff --cached --quiet; then
     git commit -m "feat(agent): ${RD_TASK_ID} automated change" >/dev/null

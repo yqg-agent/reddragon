@@ -1,9 +1,11 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
-  cpSync,
+  chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -49,7 +51,13 @@ const TRUSTED_POLICY_FILES = [
   "policies/security-policy.yaml",
   "policies/reliability-checklist.yaml",
   ".reddragon/toolchain.yaml",
+  "skills/verify/run.sh",
 ];
+
+/** 需要进行凭据脱敏的文本产物扩展名 */
+const REDACTABLE_EXTS = new Set([".log", ".json", ".txt", ".md", ".xml", ".csv", ".yaml", ".yml"]);
+/** 单个归档文件大小上限（10MB） */
+const MAX_ARCHIVE_FILE_BYTES = 10 * 1024 * 1024;
 
 /**
  * 零凭据 Docker 沙箱运行器：
@@ -134,16 +142,23 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     }
   }
 
-  /** 按原始相对目录层级导出受保护主干策略文件，杜绝扁平化覆盖 */
+  /** 按原始相对目录层级导出受保护主干策略文件，并为 .sh 验证脚本赋予可执行权限 */
   private exportTrustedPolicySnapshot(policyDir: string): void {
     for (const relPath of TRUSTED_POLICY_FILES) {
       try {
-        const content = safeGit(this.opts.repoWorktreeDir, ["show", `${this.trustedRef}:${relPath}`], 15_000);
+        const content = safeGit(
+          this.opts.repoWorktreeDir,
+          ["show", `${this.trustedRef}:${relPath}`],
+          15_000
+        );
         const dest = join(policyDir, relPath);
         mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, content, "utf-8");
+        if (relPath.endsWith(".sh")) {
+          chmodSync(dest, 0o755);
+        }
       } catch {
-        // 可选策略文件（如未配置的 .reddragon/toolchain.yaml）允许跳过
+        // 可选策略文件允许跳过；若任务配置了 verify_command 但未导出，将由 _common.sh Fail-Closed 拦截
       }
     }
   }
@@ -219,18 +234,62 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     return args;
   }
 
-  private archiveArtifacts(task: TaskInput, artifactsDir: string, stderr: string): string {
+  /** 安全归档沙箱产物：拒绝符号链接越权，并对所有文本日志/JSON 执行凭据脱敏 */
+  archiveArtifacts(task: TaskInput, artifactsDir: string, stderr: string): string {
     const destDir = join(
       this.opts.archiveRootDir,
       task.task_id,
       `attempt-${task.run_attempt}`
     );
     mkdirSync(destDir, { recursive: true });
+
+    const skippedSymlinks: string[] = [];
     if (existsSync(artifactsDir)) {
-      cpSync(artifactsDir, destDir, { recursive: true });
+      this.copyArtifactsSafely(artifactsDir, destDir, skippedSymlinks);
     }
-    writeFileSync(join(destDir, "runner-stderr.log"), redactSecrets(stderr), "utf-8");
+
+    const extraWarn =
+      skippedSymlinks.length > 0
+        ? `\n[security] 已拦截并跳过沙箱产物中的符号链接: ${skippedSymlinks.join(", ")}`
+        : "";
+    writeFileSync(
+      join(destDir, "runner-stderr.log"),
+      redactSecrets(`${stderr}${extraWarn}`),
+      "utf-8"
+    );
     return destDir;
+  }
+
+  private copyArtifactsSafely(srcDir: string, destDir: string, skippedSymlinks: string[]): void {
+    mkdirSync(destDir, { recursive: true });
+    for (const entry of readdirSync(srcDir)) {
+      const srcPath = join(srcDir, entry);
+      const destPath = join(destDir, entry);
+      const stat = lstatSync(srcPath);
+
+      // 严禁跟随容器内创建的符号链接，防止读取宿主机敏感文件
+      if (stat.isSymbolicLink()) {
+        skippedSymlinks.push(entry);
+        continue;
+      }
+      if (stat.isDirectory()) {
+        this.copyArtifactsSafely(srcPath, destPath, skippedSymlinks);
+        continue;
+      }
+      if (!stat.isFile() || stat.size > MAX_ARCHIVE_FILE_BYTES) {
+        continue;
+      }
+
+      const lower = entry.toLowerCase();
+      const dotIdx = lower.lastIndexOf(".");
+      const ext = dotIdx >= 0 ? lower.slice(dotIdx) : "";
+      if (REDACTABLE_EXTS.has(ext)) {
+        const clean = redactSecrets(readFileSync(srcPath, "utf-8"));
+        writeFileSync(destPath, clean, "utf-8");
+      } else {
+        writeFileSync(destPath, readFileSync(srcPath));
+      }
+    }
   }
 
   private buildExcerpt(artifactsDir: string, stderr: string): string {
