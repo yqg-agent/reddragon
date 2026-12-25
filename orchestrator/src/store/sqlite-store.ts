@@ -315,6 +315,22 @@ export class SqliteStateStore {
       );
   }
 
+  /** 查询指定发布记录状态（供 resumeRelease 防重入校验） */
+  getRelease(releaseId: string): {
+    release_id: string;
+    task_id: string;
+    status: string;
+    env: string;
+  } | null {
+    return (
+      (this.db
+        .prepare("SELECT release_id, task_id, status, env FROM releases WHERE release_id = ?")
+        .get(releaseId) as
+        | { release_id: string; task_id: string; status: string; env: string }
+        | undefined) ?? null
+    );
+  }
+
   /** 保存或更新发布记录 */
   upsertRelease(record: ReleaseRecord): void {
     this.db

@@ -38,6 +38,8 @@ export interface ReleaseDriver {
 export interface ReleaseStartInput {
   releaseId: string;
   taskId: string;
+  /** 绑定当前发布对应的主干 Commit SHA，用于飞书审批强绑定校验 */
+  headSha: string;
   riskLevel: RiskLevel;
   artifactDigest: string;
   previousStableDigest: string | null;
@@ -138,9 +140,11 @@ export class ArtifactReleaseController {
       taskId: input.taskId,
       riskLevel: input.riskLevel,
       trigger: "STAGE_CONFIRM_REQUIRED",
+      headSha: input.headSha,
       summary: `发布 ${input.releaseId} 已通过 Staging 持续探活（${observeMin}m），请确认是否放行生产环境。`,
       details: [
         `目标制品: ${input.artifactDigest}`,
+        `绑定提交: ${input.headSha.slice(0, 12)}`,
         `回滚锚点: ${input.previousStableDigest ?? "无（需 git revert）"}`,
         `风险等级: ${input.riskLevel}`,
       ],
@@ -154,6 +158,13 @@ export class ArtifactReleaseController {
     input: ReleaseStartInput,
     approverId: string
   ): Promise<ReleaseOutcome> {
+    const persisted = this.opts.store.getRelease(input.releaseId);
+    if (!persisted || persisted.status !== "AWAITING_HUMAN") {
+      throw new Error(
+        `发布 ${input.releaseId} 当前状态为 ${persisted?.status ?? "NOT_FOUND"}，仅 AWAITING_HUMAN 状态允许恢复生产放行。`
+      );
+    }
+
     this.opts.store.appendAuditEvent(input.taskId, "PROD_RELEASE_RESUMED", {
       releaseId: input.releaseId,
       approverId,
@@ -305,6 +316,7 @@ export class ArtifactReleaseController {
       taskId: input.taskId,
       riskLevel: input.riskLevel,
       trigger: "CANARY_ROLLBACK_TRIGGERED",
+      headSha: input.headSha,
       summary: `发布 ${input.releaseId} 在 ${env} 触发自动回滚。`,
       details: [
         `回滚原因: ${reason}`,

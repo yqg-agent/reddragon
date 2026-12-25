@@ -79,6 +79,7 @@ describe("ArtifactReleaseController 持续探活、恢复与回滚测试", () =>
     const input = {
       releaseId: "rel-001",
       taskId: "RD-REL-1",
+      headSha: "h",
       riskLevel: "L1" as const,
       artifactDigest: "sha256:new",
       previousStableDigest: "sha256:old",
@@ -123,6 +124,7 @@ describe("ArtifactReleaseController 持续探活、恢复与回滚测试", () =>
     const res = await ctrl.startRelease({
       releaseId: "rel-002",
       taskId: "RD-REL-1",
+      headSha: "h",
       riskLevel: "L2",
       artifactDigest: "sha256:bad",
       previousStableDigest: "sha256:good",
