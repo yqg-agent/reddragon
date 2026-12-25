@@ -21,6 +21,8 @@ import type {
 export interface DualReviewSummary {
   passed: boolean;
   blockingMessages: string[];
+  /** 结构化阻断发现，供下一轮增量复审回归核验 */
+  blockingFindings?: unknown[];
 }
 
 export interface OrchestratorContext {
@@ -38,6 +40,7 @@ export interface OrchestratorContext {
     baseSha: string;
     headSha: string;
     previousDiffBaseSha: string | null;
+    previousBlockingFindings?: unknown[];
     riskLevel: RiskLevel;
     codingModel?: string;
   }) => Promise<DualReviewSummary>;
@@ -84,6 +87,7 @@ export class RedDragonOrchestrator {
     let currentRisk = task.estimated_risk_level;
     let currentHeadSha = task.repo.base_sha;
     let runAttempt = task.run_attempt;
+    let previousBlockingFindings: unknown[] = [];
     const observedViolations: string[] = [];
 
     const maxInfra = this.ctx.policy.defaults.infra_retry_limit;
@@ -314,10 +318,12 @@ export class RedDragonOrchestrator {
               baseSha: task.repo.base_sha,
               headSha: currentHeadSha,
               previousDiffBaseSha: task.feedback_context.previous_diff_base_sha,
+              previousBlockingFindings,
               riskLevel: currentRisk,
               codingModel: execRes.authoritativeFacts?.actual_coding_model,
             });
             if (!reviewRes.passed) {
+              previousBlockingFindings = reviewRes.blockingFindings ?? [];
               reviewFixRounds += 1;
               if (reviewFixRounds >= maxReviewFix) {
                 return await this.escalate({
@@ -350,6 +356,7 @@ export class RedDragonOrchestrator {
               };
               continue;
             }
+            previousBlockingFindings = [];
           }
 
           // 放行判定：只有 L0 + 可信作者 + auto_merge + gate_modes.l0_auto_merge === 'enforce' 才免审入队

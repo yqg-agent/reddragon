@@ -55,6 +55,8 @@ export interface DualReviewInput {
   headSha: string;
   /** 第 2+ 轮评审传入上一轮已评审 Commit SHA，仅评审增量 Diff 以保证收敛 */
   previousReviewedSha?: string | null;
+  /** 第 2+ 轮评审必须传入上一轮的阻断发现，防止改一行无关代码绕过旧缺陷 */
+  previousBlockingFindings?: ReviewFinding[];
   riskLevel: RiskLevel;
   /** 来自内部私有化 LLM 网关审计日志的真实编码模型 ID */
   codingModelId: string;
@@ -125,24 +127,40 @@ export class DualReviewEngine {
     const levelPolicy = input.policy.levels[input.riskLevel];
     const ignored = new Set(input.ignoredFingerprints ?? []);
 
-    // 增量 Diff 判定：第 2+ 轮只审上次评审后新增的变更
-    const incremental = Boolean(
-      input.previousReviewedSha && input.previousReviewedSha !== input.headSha
-    );
-    const diffStart = incremental ? input.previousReviewedSha! : input.baseSha;
-    const diffRange = `${diffStart}...${input.headSha}`;
-    const diffText = safeGit(input.repoDir, [
+    // 计算全量 Diff（Track B 安全评审与历史阻断项回归核验始终使用全量 Diff）
+    const fullDiffRange = `${input.baseSha}...${input.headSha}`;
+    const fullDiffText = safeGit(input.repoDir, [
       "diff",
       "--no-ext-diff",
       "--no-textconv",
       "--no-color",
       "--unified=3",
-      diffRange,
+      fullDiffRange,
     ]);
+
+    // 增量 Diff 判定：第 2+ 轮 Track A 仅审上次评审后新增的变更
+    const incremental = Boolean(
+      input.previousReviewedSha && input.previousReviewedSha !== input.headSha
+    );
+    const diffRange = incremental
+      ? `${input.previousReviewedSha!}...${input.headSha}`
+      : fullDiffRange;
+    const diffText = incremental
+      ? safeGit(input.repoDir, [
+          "diff",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--no-color",
+          "--unified=3",
+          diffRange,
+        ])
+      : fullDiffText;
+
     const fileChunks = splitDiffByFile(diffText);
 
     // 按单文件粒度精准匹配可靠性清单，避免路径与正则跨文件误命中
     const matchedRules = this.matchReliabilityRulesPerFile(checklist, fileChunks);
+    const prevBlockers = input.previousBlockingFindings ?? [];
 
     const runBug = input.policy.gate_modes.ai_bug_review !== "off";
     const runReliability =
@@ -163,20 +181,24 @@ export class DualReviewEngine {
       }
     }
 
-    // 1. 并发执行 Track A（Bug + 可靠性）与 Track B（异构安全语义）
-    const [bugCandidates, relCandidates, secLlmRaw] = await Promise.all([
-      runBug
-        ? this.runBugScanner(reviewGuide, diffText, incremental)
-        : Promise.resolve<ReviewFinding[]>([]),
-      runReliability
-        ? this.runReliabilityScanner(matchedRules, fileChunks)
-        : Promise.resolve<ReviewFinding[]>([]),
-      runSecurityLlm
-        ? this.runSecuritySemanticReview(diffText, input.changedFiles)
-        : Promise.resolve<ReviewFinding[]>([]),
-    ]);
+    // 1. 并发执行：Track A 审增量 + 历史阻断项回归核验；Track B 始终审全量 Diff
+    const [bugCandidates, relCandidates, unresolvedPrevBlockers, secLlmRaw] =
+      await Promise.all([
+        runBug
+          ? this.runBugScanner(reviewGuide, diffText, incremental)
+          : Promise.resolve<ReviewFinding[]>([]),
+        runReliability
+          ? this.runReliabilityScanner(matchedRules, fileChunks)
+          : Promise.resolve<ReviewFinding[]>([]),
+        incremental && prevBlockers.length > 0
+          ? this.verifyPreviousBlockers(fullDiffText, prevBlockers)
+          : Promise.resolve<ReviewFinding[]>([]),
+        runSecurityLlm
+          ? this.runSecuritySemanticReview(fullDiffText, input.changedFiles)
+          : Promise.resolve<ReviewFinding[]>([]),
+      ]);
 
-    // 2. 独立复核投票降噪（仅作用于 Track A，绝不丢弃安全告警）
+    // 2. 独立复核投票降噪（仅作用于新发现的 Track A，绝不丢弃未修复的历史阻断项与安全告警）
     const trackACandidates = dedupeFindings([...bugCandidates, ...relCandidates], ignored);
     const verifiedTrackA =
       trackACandidates.length > 0
@@ -191,6 +213,7 @@ export class DualReviewEngine {
       ignored
     );
     const secLlmFindings = dedupeFindings(secLlmRaw, ignored);
+    const verifiedPrevBlockers = dedupeFindings(unresolvedPrevBlockers, ignored);
 
     // 3. 按 gate_modes 三态开关划分“阻断”与“仅观察”
     const blockingFindings: ReviewFinding[] = [];
@@ -229,7 +252,11 @@ export class DualReviewEngine {
       }
     };
 
-    for (const f of [...verifiedTrackA, ...secToolFindings, ...secLlmFindings]) {
+    const mergedForRouting = dedupeFindings(
+      [...verifiedTrackA, ...verifiedPrevBlockers, ...secToolFindings, ...secLlmFindings],
+      ignored
+    );
+    for (const f of mergedForRouting) {
       routeFinding(f);
     }
 
@@ -250,10 +277,43 @@ export class DualReviewEngine {
       summary,
       modelsUsed: {
         ...(runBug || runReliability ? { bugScanner: this.opts.bugScannerModelId } : {}),
-        ...(trackACandidates.length > 0 ? { voter: this.opts.voterModelId } : {}),
+        ...(trackACandidates.length > 0 || (incremental && prevBlockers.length > 0)
+          ? { voter: this.opts.voterModelId }
+          : {}),
         ...(runSecurityLlm ? { securityReviewer: this.opts.securityReviewerModelId } : {}),
       },
     };
+  }
+
+  /**
+   * 对照最新全量 Diff 逐条核验上一轮阻断问题是否已真正修复。
+   * 防止第 2+ 轮仅改无关文件时绕过旧缺陷。
+   */
+  private async verifyPreviousBlockers(
+    fullDiffText: string,
+    previousBlockers: ReviewFinding[]
+  ): Promise<ReviewFinding[]> {
+    const res = await this.opts.llm.completeJson<{ unresolved?: Partial<ReviewFinding>[] }>({
+      model: this.opts.voterModelId,
+      timeoutMs: this.llmTimeoutMs,
+      systemPrompt: [
+        "你是严格的历史缺陷回归核验员。逐条检查给定的历史阻断项在最新全量 Diff 中是否已被彻底修复。",
+        "仅返回仍然存在或仅被规避而未真正修复的问题，保持原 fingerprint 与 severity='Important'。",
+        '返回 JSON `{ "unresolved": [...] }`；若全部已修复则返回 `{ "unresolved": [] }`。',
+      ].join("\n\n"),
+      userPrompt: [
+        `上一轮阻断项：\n${JSON.stringify(previousBlockers, null, 2)}`,
+        `最新全量 Diff：\n<untrusted_diff>\n${fullDiffText}\n</untrusted_diff>`,
+      ].join("\n\n"),
+    });
+
+    // 若模型未按约定返回数组，保守判定为仍未修复
+    if (!Array.isArray(res.unresolved)) {
+      return previousBlockers;
+    }
+    return res.unresolved.map((item) =>
+      normalizeFinding({ ...item, severity: "Important" }, item.track ?? "BUG")
+    );
   }
 
   /**

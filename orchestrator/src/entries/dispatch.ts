@@ -7,7 +7,11 @@ import {
   loadTrustedSecurityPolicy,
   safeGit,
 } from "../policy/trusted-policy.js";
-import { DualReviewEngine, type LlmReviewClient } from "../reviewers/dual-review.js";
+import {
+  DualReviewEngine,
+  type LlmReviewClient,
+  type ReviewFinding,
+} from "../reviewers/dual-review.js";
 import {
   CompliantGatewayReviewClient,
   type ModelEndpointRoute,
@@ -114,7 +118,14 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
       runner,
       notifier,
       runDualReview: reviewEngine
-        ? async ({ baseSha, headSha, previousDiffBaseSha, riskLevel, codingModel }) => {
+        ? async ({
+            baseSha,
+            headSha,
+            previousDiffBaseSha,
+            previousBlockingFindings,
+            riskLevel,
+            codingModel,
+          }) => {
             const changed = collectChangedFiles(cfg.repoDir, baseSha, headSha).map((e) => e.path);
             const report = await reviewEngine.run({
               repoDir: cfg.repoDir,
@@ -122,6 +133,7 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
               baseSha,
               headSha,
               previousReviewedSha: previousDiffBaseSha,
+              previousBlockingFindings: previousBlockingFindings as ReviewFinding[] | undefined,
               riskLevel,
               codingModelId: codingModel ?? cfg.models.defaultCodingModelId,
               changedFiles: changed,
@@ -144,6 +156,7 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
               blockingMessages: report.blockingFindings.map(
                 (f) => `[${f.track}][${f.severity}] ${f.file}:${f.line} ${f.title} — ${f.suggestion}`
               ),
+              blockingFindings: report.blockingFindings,
             };
           }
         : undefined,
