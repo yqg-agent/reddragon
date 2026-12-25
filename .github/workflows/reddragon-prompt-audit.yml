@@ -28,13 +28,13 @@ jobs:
       contents: read
     steps:
       - name: 检出 PR 待审文档区（不可信）
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: pr-workspace
           persist-credentials: false
 
       - name: 检出受保护主干审计脚本区
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.base_ref }}
           path: .reddragon-trusted
@@ -56,7 +56,7 @@ jobs:
       pull-requests: write
     steps:
       - name: 检出受保护主干
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
 

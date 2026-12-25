@@ -22,15 +22,14 @@ jobs:
       checks: write
     steps:
       - name: 1. 检出 PR 待审代码（不可信数据区，禁用凭证持久化）
-        # 生产启用前请将以下 Action 固定为经审计的完整 Commit SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: pr-workspace
           fetch-depth: 0
           persist-credentials: false
 
       - name: 2. 从受保护主干检出可信编排器与策略区
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.base_ref }}
           path: .reddragon-trusted
@@ -110,7 +109,7 @@ jobs:
       issues: read
     steps:
       - name: 从受保护主干检出编排器
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           persist-credentials: false
