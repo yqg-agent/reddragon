@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   collectChangedFiles,
   loadTrustedPolicy,
@@ -170,8 +171,8 @@ function parseArg(name: string): string | undefined {
   return process.argv[idx + 1];
 }
 
-// 命令行直接执行入口
-if (import.meta.url === `file://${process.argv[1]}`) {
+// 命令行直接执行入口（使用 pathToFileURL 兼容含空格路径）
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const repoDir = parseArg("--repo-dir") ?? process.cwd();
   const taskId = parseArg("--task-id") ?? `RD-LOCAL-${Date.now()}`;
   const objective = parseArg("--objective") ?? "本地 dry-run 验证任务";
@@ -223,7 +224,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     repoDir,
     trustedRef,
     dbPath: parseArg("--db-path") ?? join(repoDir, ".reddragon-local", "state.db"),
-    archiveRootDir: join(repoDir, ".reddragon-local", "artifacts"),
+    archiveRootDir: parseArg("--archive-dir") ?? join(repoDir, ".reddragon-local", "artifacts"),
     adapterName: parseArg("--adapter") ?? "claude-code",
     dockerNetwork: parseArg("--network") ?? process.env.REDDRAGON_DOCKER_NETWORK,
     task,

@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   evaluateRiskLevel,
   loadTrustedPolicy,
@@ -189,8 +191,8 @@ function parseArg(name: string): string | undefined {
   return process.argv[idx + 1];
 }
 
-// 仅在作为命令行入口直接执行时触发
-if (import.meta.url === `file://${process.argv[1]}`) {
+// 仅在作为命令行入口直接执行时触发（使用 pathToFileURL 兼容含空格路径）
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const prRepoDir = parseArg("--pr-repo-dir");
   const trustedRepoDir = parseArg("--trusted-repo-dir");
   const baseSha = parseArg("--base-sha");

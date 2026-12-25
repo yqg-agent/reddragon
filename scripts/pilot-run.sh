@@ -18,6 +18,11 @@ set +a
 : "${ZHIPU_API_KEY:?请在 .env 中设置 ZHIPU_API_KEY}"
 : "${OMLX_API_KEY:?请在 .env 中设置 OMLX_API_KEY}"
 
+if [[ "$ZHIPU_API_KEY" == replace_with_* || "$OMLX_API_KEY" == replace_with_* ]]; then
+  echo "检测到 .env 中仍是占位符，请先编辑 .env 填入真实的 ZHIPU_API_KEY 与 OMLX_API_KEY。" >&2
+  exit 1
+fi
+
 if ! docker info >/dev/null 2>&1; then
   echo "Docker 守护进程未运行，请先启动 Docker Desktop。" >&2
   exit 1
@@ -53,6 +58,7 @@ echo "[pilot] 编码/评审: ${REDDRAGON_CODING_MODEL:-glm-5.3-flash} | 异构�
   --repo-dir "$WORKTREE_DIR" \
   --trusted-ref "main" \
   --db-path "$DB_PATH" \
+  --archive-dir "${REPO_ROOT}/.reddragon-local/artifacts" \
   --task-id "$TASK_ID" \
   --objective "$OBJECTIVE" \
   --adapter "claude-code" \
