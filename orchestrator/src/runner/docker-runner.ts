@@ -212,6 +212,9 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     if (this.opts.ephemeralTaskToken) {
       args.push("-e", `LLM_TASK_TOKEN=${this.opts.ephemeralTaskToken}`);
     }
+    if (process.env.LLM_MODEL_NAME) {
+      args.push("-e", `LLM_MODEL_NAME=${process.env.LLM_MODEL_NAME}`);
+    }
     args.push(image);
     return args;
   }

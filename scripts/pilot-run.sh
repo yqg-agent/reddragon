@@ -43,11 +43,16 @@ mkdir -p "${REPO_ROOT}/.reddragon-local/worktrees"
 if [[ -d "$WORKTREE_DIR" ]]; then
   git worktree remove --force "$WORKTREE_DIR" >/dev/null 2>&1 || rm -rf "$WORKTREE_DIR"
 fi
-git worktree add -B "$WORK_BRANCH" "$WORKTREE_DIR" main >/dev/null
+# 使用独立克隆而非 git worktree，避免容器内找不到宿主机 .git/worktrees 路径，
+# 同时彻底隔离主仓 .git 目录与远端配置（零凭据强隔离）。
+git clone --no-hardlinks --branch main "$REPO_ROOT" "$WORKTREE_DIR" >/dev/null
+git -C "$WORKTREE_DIR" remote remove origin
+git -C "$WORKTREE_DIR" checkout -B "$WORK_BRANCH" >/dev/null
 
 # 容器内调用智谱 Anthropic 兼容端点（试跑专用，不写入仓库）
 export LLM_GATEWAY_URL="${ZHIPU_ANTHROPIC_BASE_URL:-https://open.bigmodel.cn/api/anthropic}"
 export LLM_TASK_TOKEN="${ZHIPU_API_KEY}"
+export LLM_MODEL_NAME="${REDDRAGON_CODING_MODEL:-glm-5.3-flash}"
 export REDDRAGON_DOCKER_NETWORK="${REDDRAGON_DOCKER_NETWORK:-bridge}"
 
 echo "[pilot] 任务 ID: ${TASK_ID}"

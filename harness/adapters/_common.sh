@@ -24,6 +24,9 @@ rd_init_env() {
   if [[ -n "${LLM_TASK_TOKEN:-}" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
     export ANTHROPIC_API_KEY="$LLM_TASK_TOKEN"
   fi
+  if [[ -n "${LLM_MODEL_NAME:-}" && -z "${ANTHROPIC_MODEL:-}" ]]; then
+    export ANTHROPIC_MODEL="$LLM_MODEL_NAME"
+  fi
 
   git config --global --add safe.directory "$RD_REPO_DIR"
   git config user.name "reddragon-sandbox"
