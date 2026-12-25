@@ -1,0 +1,64 @@
+name: RedDragon Prompt Audit
+
+on:
+  schedule:
+    - cron: "0 2 1 * *"
+  workflow_dispatch:
+    inputs:
+      target_model:
+        description: "当前主力私有化模型标识"
+        required: true
+        default: "onprem-deepseek-coder"
+  pull_request:
+    paths:
+      - "AGENTS.md"
+      - "REVIEW.md"
+      - "skills/**"
+
+# 顶层零权限，避免 pull_request Job 继承任何写权限
+permissions: {}
+
+jobs:
+  # 双工作区隔离：使用受保护主干的 linter 检查 PR 分支的 AGENTS.md / REVIEW.md
+  static-lint:
+    if: github.event_name == 'pull_request'
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: 检出 PR 待审文档区（不可信）
+        uses: actions/checkout@v4
+        with:
+          path: pr-workspace
+          persist-credentials: false
+
+      - name: 检出受保护主干审计脚本区
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.base_ref }}
+          path: .reddragon-trusted
+          persist-credentials: false
+
+      - name: 使用主干审计器检查 PR 指令文档
+        run: |
+          node .reddragon-trusted/harness/prompt-audit/lint-agents.mjs \
+            pr-workspace/AGENTS.md \
+            pr-workspace/REVIEW.md
+
+  # 仅定时/手动触发时申请写权限，使用私有化模型审计并自动提瘦身 PR（需人类审批）
+  semantic-audit-schedule:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: 检出受保护主干
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: 运行中英文静态预算检查
+        run: node harness/prompt-audit/lint-agents.mjs AGENTS.md REVIEW.md

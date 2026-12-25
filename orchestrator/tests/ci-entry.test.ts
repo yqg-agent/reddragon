@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { runCiGate } from "../src/entries/ci-entry.js";
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf-8" }).trim();
+}
+
+function commitFile(repoDir: string, relPath: string, content: string, msg: string): string {
+  const full = join(repoDir, relPath);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, content, "utf-8");
+  git(repoDir, ["add", relPath]);
+  git(repoDir, ["commit", "-m", msg]);
+  return git(repoDir, ["rev-parse", "HEAD"]);
+}
+
+const RISK_YAML = `
+schema_version: "2.1"
+trusted_policy_origin:
+  branch: "origin/main"
+  protected_files: ["policies/**", "AGENTS.md"]
+trusted_authors:
+  teams: ["maintainers"]
+  users: []
+  allow_bots: []
+defaults:
+  infra_retry_limit: 2
+  infra_backoff_seconds: [10, 30]
+  local_verify_max_rounds: 3
+  review_remediate_max_rounds: 3
+  max_wall_time_sec: 1800
+  invalidate_approvals_on_new_commit: true
+gate_modes:
+  anti_tamper: "enforce"
+  reliability_checklist: "enforce"
+  ai_bug_review: "enforce"
+  ai_security_review: "enforce"
+  l0_auto_merge: "off"
+levels:
+  L0:
+    max_changed_files: 10
+    max_changed_lines: 300
+    max_cost_usd: 2.0
+    required_human_approvals: 0
+    approver_roles: []
+    require_trusted_author: true
+    auto_merge: true
+    require_e2e_verify: false
+    require_heterogeneous_security_review: false
+    release_strategy: "staging_auto_prod_manual"
+  L1:
+    max_changed_files: 40
+    max_changed_lines: 1200
+    max_cost_usd: 5.0
+    required_human_approvals: 1
+    approver_roles: ["module_owner"]
+    require_trusted_author: false
+    auto_merge: false
+    require_e2e_verify: true
+    require_heterogeneous_security_review: true
+    release_strategy: "staging_auto_prod_manual"
+  L2:
+    max_changed_files: null
+    max_changed_lines: null
+    max_cost_usd: 10.0
+    required_human_approvals: 2
+    approver_roles: ["module_owner", "security_or_arch_lead"]
+    require_trusted_author: false
+    auto_merge: false
+    require_e2e_verify: true
+    require_heterogeneous_security_review: true
+    release_strategy: "staging_auto_prod_dual_confirm"
+path_rules:
+  L2: ["policies/**"]
+  L1: ["src/**"]
+  L0: ["doc/**"]
+anti_tamper:
+  block_test_skip_patterns: ["\\\\.skip\\\\("]
+  warn_suppression_patterns: []
+  assertion_patterns: ["\\\\bexpect\\\\("]
+  test_file_patterns: ["tests/**"]
+  block_assertion_net_decrease: true
+  block_test_file_deletion: true
+  block_skipped_count_increase: true
+  block_executed_count_decrease: true
+  max_coverage_drop_percent: 1.0
+  block_agent_dismiss_alerts: true
+`;
+
+const SEC_YAML = `
+schema_version: "2.1"
+data_residency:
+  enforce_no_cross_border: true
+  allowed_residency_tiers: ["on_prem", "cn_compliant"]
+  block_cli_telemetry: true
+  forbidden_egress_methods: ["POST"]
+  allow_post_only_to: ["reddragon-llm-gateway"]
+allowed_models: []
+scanner_mapping:
+  gitleaks:
+    default: "Important"
+  semgrep:
+    CRITICAL: "Important"
+    HIGH: "Important"
+    MEDIUM:
+      L0: "Nit"
+      L1: "Nit"
+      L2: "Important"
+    LOW: "Nit"
+  osv_scanner:
+    min_blocking_cvss: 7.0
+  license:
+    blocked_licenses: ["AGPL-3.0-only"]
+trigger_auth:
+  allowed_author_associations: ["OWNER", "MEMBER"]
+  max_concurrent_tasks_per_repo: 3
+  daily_budget_usd: 100.0
+`;
+
+describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
+  let trustedDir: string;
+  let prDir: string;
+  let reportDir: string;
+  let baseSha: string;
+  let headSha: string;
+
+  beforeEach(() => {
+    trustedDir = mkdtempSync(join(tmpdir(), "rd-ci-trusted-"));
+    prDir = mkdtempSync(join(tmpdir(), "rd-ci-pr-"));
+    reportDir = mkdtempSync(join(tmpdir(), "rd-ci-rep-"));
+
+    git(trustedDir, ["init", "-b", "main"]);
+    git(trustedDir, ["config", "user.email", "t@reddragon.invalid"]);
+    git(trustedDir, ["config", "user.name", "Test"]);
+    commitFile(trustedDir, "policies/risk-policy.yaml", RISK_YAML, "risk");
+    commitFile(trustedDir, "policies/security-policy.yaml", SEC_YAML, "sec");
+
+    git(prDir, ["init", "-b", "main"]);
+    git(prDir, ["config", "user.email", "t@reddragon.invalid"]);
+    git(prDir, ["config", "user.name", "Test"]);
+    baseSha = commitFile(prDir, "README.md", "# pr\n", "base");
+    headSha = commitFile(prDir, "doc/change.md", "ok\n", "pr change");
+  });
+
+  afterEach(() => {
+    rmSync(trustedDir, { recursive: true, force: true });
+    rmSync(prDir, { recursive: true, force: true });
+    rmSync(reportDir, { recursive: true, force: true });
+  });
+
+  it("归并 Gitleaks / Semgrep 报告，发现高危时直接阻断", () => {
+    const gitleaksPath = join(reportDir, "gitleaks.json");
+    const semgrepPath = join(reportDir, "semgrep.json");
+    writeFileSync(
+      gitleaksPath,
+      JSON.stringify([{ RuleID: "generic-key", File: "doc/change.md", StartLine: 1, Description: "key" }]),
+      "utf-8"
+    );
+    writeFileSync(
+      semgrepPath,
+      JSON.stringify({
+        results: [
+          {
+            check_id: "cmd-inj",
+            path: "doc/change.md",
+            start: { line: 1 },
+            extra: { severity: "ERROR", message: "injection" },
+          },
+        ],
+      }),
+      "utf-8"
+    );
+
+    const res = runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha,
+      trustedAuthor: true,
+      gitleaksReportPath: gitleaksPath,
+      semgrepReportPath: semgrepPath,
+    });
+    assert.equal(res.passed, false);
+    assert.equal(res.riskLevel, "L0");
+    assert.equal(res.blockingSecurityFindings.length, 2);
+    assert.ok(res.summaryMarkdown.includes("BLOCKED"));
+  });
+
+  it("无安全告警且未触碰受保护路径时通过，非可信作者 L0 升为 L1", () => {
+    const res = runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha,
+      trustedAuthor: false,
+    });
+    assert.equal(res.passed, true);
+    assert.equal(res.riskLevel, "L1");
+    assert.ok(res.summaryMarkdown.includes("PASS"));
+  });
+});

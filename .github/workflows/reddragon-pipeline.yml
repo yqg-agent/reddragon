@@ -1,0 +1,123 @@
+name: RedDragon Dual-Track Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  issues:
+    types: [labeled]
+
+# 顶层默认零权限，严格遵守 Job 级最小权限原则
+permissions: {}
+
+jobs:
+  # Job 1: PR 双工作区隔离门禁（严禁执行 PR 分支内的编排脚本或策略）
+  pr-gate:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # 因数据不出境与私有化 LLM 网关要求，生产环境请使用企业内网 Self-Hosted Runner
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    steps:
+      - name: 1. 检出 PR 待审代码（不可信数据区，禁用凭证持久化）
+        # 生产启用前请将以下 Action 固定为经审计的完整 Commit SHA
+        uses: actions/checkout@v4
+        with:
+          path: pr-workspace
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 2. 从受保护主干检出可信编排器与策略区
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.base_ref }}
+          path: .reddragon-trusted
+          persist-credentials: false
+
+      - name: 3. 确定性密钥扫描（Gitleaks）
+        run: |
+          mkdir -p "${RUNNER_TEMP}/rd-reports"
+          if command -v gitleaks >/dev/null 2>&1; then
+            gitleaks detect --source=./pr-workspace --no-banner --exit-code=0 \
+              --report-format=json --report-path="${RUNNER_TEMP}/rd-reports/gitleaks.json"
+          else
+            echo "::warning::未安装 gitleaks，跳过密钥扫描报告生成"
+            echo "[]" > "${RUNNER_TEMP}/rd-reports/gitleaks.json"
+          fi
+
+      - name: 4. 确定性 SAST 扫描（Semgrep 离线规则）
+        run: |
+          mkdir -p "${RUNNER_TEMP}/rd-reports"
+          if command -v semgrep >/dev/null 2>&1; then
+            semgrep scan --metrics=off --json --output="${RUNNER_TEMP}/rd-reports/semgrep.json" \
+              --config=auto ./pr-workspace || true
+          else
+            echo "::warning::未安装 semgrep，跳过 SAST 报告生成"
+            echo '{"results":[]}' > "${RUNNER_TEMP}/rd-reports/semgrep.json"
+          fi
+
+      - name: 5. 运行可信门禁（使用主干策略与宿主机三点 Diff）
+        working-directory: .reddragon-trusted/orchestrator
+        env:
+          PR_WORKSPACE: ${{ github.workspace }}/pr-workspace
+          TRUSTED_WORKSPACE: ${{ github.workspace }}/.reddragon-trusted
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITLEAKS_REPORT: ${{ runner.temp }}/rd-reports/gitleaks.json
+          SEMGREP_REPORT: ${{ runner.temp }}/rd-reports/semgrep.json
+          AUTHOR_ASSOC: ${{ github.event.pull_request.author_association }}
+        run: |
+          TRUSTED_AUTHOR="false"
+          if [[ "$AUTHOR_ASSOC" == "OWNER" || "$AUTHOR_ASSOC" == "MEMBER" ]]; then
+            TRUSTED_AUTHOR="true"
+          fi
+          npm ci --ignore-scripts
+          npx tsx src/entries/ci-entry.ts \
+            --pr-repo-dir "$PR_WORKSPACE" \
+            --trusted-repo-dir "$TRUSTED_WORKSPACE" \
+            --trusted-ref "HEAD" \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA" \
+            --trusted-author "$TRUSTED_AUTHOR" \
+            --gitleaks-report "$GITLEAKS_REPORT" \
+            --semgrep-report "$SEMGREP_REPORT"
+
+  # Job 2: Fork PR 安全降级（绝不注入任何 Secret 或调用私有化网关）
+  fork-pr-notice:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: 拒绝向 Fork PR 注入内网凭证
+        run: |
+          echo "::notice::外部 Fork PR 不注入任何 LLM/飞书凭证，请维护者人工核验后接管。"
+
+  # Job 3: Issue 标签派发（严格校验操作者权限，防止外部滥用烧预算）
+  issue-auto-dispatch:
+    if: >-
+      github.event_name == 'issues' &&
+      github.event.label.name == 'reddragon:auto' &&
+      (github.event.issue.author_association == 'OWNER' ||
+       github.event.issue.author_association == 'MEMBER' ||
+       github.event.issue.author_association == 'COLLABORATOR')
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - name: 从受保护主干检出编排器
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: 记录受控派发请求（不直接将 Issue 正文拼接进 Shell）
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          SENDER_LOGIN: ${{ github.event.sender.login }}
+        run: |
+          echo "已接收 Issue #${ISSUE_NUMBER}（触发人：${SENDER_LOGIN}），请由内网编排服务拉取详情并创建隔离任务。"
