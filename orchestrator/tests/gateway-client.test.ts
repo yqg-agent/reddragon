@@ -142,4 +142,72 @@ describe("CompliantGatewayReviewClient 合规网关客户端测试", () => {
       /超时/
     );
   });
+
+  it("支持按 model_id 路由到不同端点（云端带 Key / 本地 oMLX 免 Key）", async () => {
+    const calls: Array<{ url: string; auth?: string }> = [];
+    const prevKey = process.env.TEST_ZHIPU_KEY;
+    process.env.TEST_ZHIPU_KEY = "zhipu-test-key";
+
+    try {
+      const client = new CompliantGatewayReviewClient({
+        baseUrl: "http://fallback:8080",
+        apiKey: "fallback-key",
+        routes: {
+          "glm-5.3-flash": {
+            baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
+            apiKeyEnv: "TEST_ZHIPU_KEY",
+          },
+          "qwen4-free": {
+            baseUrl: "http://127.0.0.1:8008",
+          },
+        },
+        securityPolicy: {
+          ...SEC_POLICY,
+          allowed_models: [
+            {
+              id: "glm-5.3-flash",
+              provider_family: "zhipu",
+              residency: "cn_compliant",
+              zero_data_retention: true,
+              roles: ["coding", "bug_review", "voter"],
+            },
+            {
+              id: "qwen4-free",
+              provider_family: "qwen",
+              residency: "on_prem",
+              roles: ["security_review"],
+            },
+          ],
+        },
+        fetchFn: async (url, init) => {
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          calls.push({ url: String(url), auth: headers.Authorization });
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }),
+            { status: 200 }
+          );
+        },
+      });
+
+      await client.completeJson({
+        model: "glm-5.3-flash",
+        systemPrompt: "s",
+        userPrompt: "u",
+        timeoutMs: 1000,
+      });
+      await client.completeJson({
+        model: "qwen4-free",
+        systemPrompt: "s",
+        userPrompt: "u",
+        timeoutMs: 1000,
+      });
+
+      assert.equal(calls[0]?.url, "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions");
+      assert.equal(calls[0]?.auth, "Bearer zhipu-test-key");
+      assert.equal(calls[1]?.url, "http://127.0.0.1:8008/v1/chat/completions");
+    } finally {
+      if (prevKey === undefined) delete process.env.TEST_ZHIPU_KEY;
+      else process.env.TEST_ZHIPU_KEY = prevKey;
+    }
+  });
 });

@@ -7,7 +7,10 @@ import {
   safeGit,
 } from "../policy/trusted-policy.js";
 import { DualReviewEngine, type LlmReviewClient } from "../reviewers/dual-review.js";
-import { CompliantGatewayReviewClient } from "../reviewers/gateway-client.js";
+import {
+  CompliantGatewayReviewClient,
+  type ModelEndpointRoute,
+} from "../reviewers/gateway-client.js";
 import { DockerSandboxRunner } from "../runner/docker-runner.js";
 import { RedDragonOrchestrator, type RunOutcome } from "../state-machine.js";
 import { SqliteStateStore } from "../store/sqlite-store.js";
@@ -33,7 +36,8 @@ export interface DispatchConfig {
   };
   gateway?: {
     baseUrl: string;
-    apiKey: string;
+    apiKey?: string;
+    routes?: Record<string, ModelEndpointRoute>;
     egressProxyUrl?: string;
     ephemeralTaskToken?: string;
   };
@@ -87,6 +91,7 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
         : new CompliantGatewayReviewClient({
             baseUrl: cfg.gateway.baseUrl,
             apiKey: cfg.gateway.apiKey,
+            routes: cfg.gateway.routes,
             securityPolicy,
           }));
 
