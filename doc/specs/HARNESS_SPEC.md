@@ -220,7 +220,7 @@ docker run --rm \
    * 适配器启动前强制注入禁遥测环境变量（例如 `DO_NOT_TRACK=1`、`DISABLE_TELEMETRY=1`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`、`CODEX_DISABLE_TELEMETRY=1` 等，按各 CLI 实际支持项维护）。
 3. **禁止外发 `POST/PUT/PATCH`**：代理仅允许向内部 LLM 网关发起推理 `POST`，其余所有目标严禁上传请求体（防止源码经 Prompt Injection 外泄）。
 4. **UID/GID 映射**：容器 UID/GID 与宿主机 Worktree 所有者一致，避免产生 root 或权限错乱的产物文件。
-5. **宿主机 Git 命令安全参数**：宿主机执行 `git diff` / `git show` 时统一追加 `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.external=` 并设置显式超时（如 `30s`），防止恶意 `.git/config` 触发宿主机命令执行或永久挂起。
+5. **宿主机 Git 命令安全参数**：宿主机执行 `git diff` / `git show` 时统一追加 `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat`（`git diff` 追加 `--no-ext-diff --no-textconv --no-color`）并设置显式超时（如 `30s`），防止恶意 `.git/config` 触发宿主机命令执行或永久挂起。
 6. **产物归档生命周期**：无论容器以何种退出码结束（含超时强杀），宿主机先将 `artifacts/` 拷贝至受限内部归档目录（脱敏后保留 14–30 天，供下轮 `LOCAL_FIX` 回灌和飞书卡片引用），再清理临时 `runRoot`。
 
 ---

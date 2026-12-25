@@ -1,0 +1,462 @@
+import { execFileSync } from "node:child_process";
+import { minimatch } from "minimatch";
+import YAML from "yaml";
+import type {
+  ChangedFileEntry,
+  NormalizedTestSummary,
+  RiskLevel,
+  RiskPolicyConfig,
+  SecurityPolicyConfig,
+} from "../types.js";
+
+/**
+ * 宿主机安全 Git 执行器：
+ * 禁用 hooksPath、fsmonitor 与 external diff 并强制超时，防止恶意仓库 .git/config 诱导宿主机执行命令。
+ */
+export function safeGit(repoDir: string, args: string[], timeoutMs = 30_000): string {
+  return execFileSync(
+    "git",
+    [
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.pager=cat",
+      ...args,
+    ],
+    {
+      cwd: repoDir,
+      encoding: "utf-8",
+      timeout: timeoutMs,
+      stdio: ["pipe", "pipe", "pipe"],
+    }
+  );
+}
+
+/** 强制从受保护主干（origin/main）加载风险门禁策略 */
+export function loadTrustedPolicy(
+  repoDir: string,
+  trustedRef = "origin/main",
+  policyPath = "policies/risk-policy.yaml"
+): RiskPolicyConfig {
+  const raw = safeGit(repoDir, ["show", `${trustedRef}:${policyPath}`]);
+  return YAML.parse(raw) as RiskPolicyConfig;
+}
+
+/** 强制从受保护主干（origin/main）加载安全与合规策略 */
+export function loadTrustedSecurityPolicy(
+  repoDir: string,
+  trustedRef = "origin/main",
+  policyPath = "policies/security-policy.yaml"
+): SecurityPolicyConfig {
+  const raw = safeGit(repoDir, ["show", `${trustedRef}:${policyPath}`]);
+  return YAML.parse(raw) as SecurityPolicyConfig;
+}
+
+/** 解析宿主机视角下的真实 HEAD Commit SHA */
+export function getHostHeadSha(repoDir: string): string {
+  return safeGit(repoDir, ["rev-parse", "HEAD"]).trim();
+}
+
+/** 校验 baseSha 仍是 headSha 的祖先，防止沙箱内 Agent 执行 git reset / rebase 改写历史 */
+export function verifyIsAncestor(repoDir: string, baseSha: string, headSha: string): boolean {
+  try {
+    safeGit(repoDir, ["merge-base", "--is-ancestor", baseSha, headSha]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 使用三点语法（base...head）与 --no-renames 获取真实变更文件及状态码，
+ * 避免主干前进后两点 Diff 误报无关文件，并防止重命名绕过受保护路径检查。
+ */
+export function collectChangedFiles(
+  repoDir: string,
+  baseSha: string,
+  headSha: string
+): ChangedFileEntry[] {
+  const out = safeGit(repoDir, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--name-status",
+    "--no-renames",
+    `${baseSha}...${headSha}`,
+  ]);
+  return out
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const parts = line.split("\t");
+      const status = (parts[0] ?? "M").slice(0, 1);
+      const path = parts[1] ?? "";
+      return { status, path };
+    })
+    .filter((entry) => entry.path.length > 0);
+}
+
+/** 统计真实增删总行数（三点比较，跳过二进制文件 "-" 行） */
+export function countDiffLines(repoDir: string, baseSha: string, headSha: string): number {
+  const out = safeGit(repoDir, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--numstat",
+    `${baseSha}...${headSha}`,
+  ]);
+  let total = 0;
+  for (const line of out.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const [addedStr, deletedStr] = trimmed.split("\t");
+    if (addedStr === "-" || deletedStr === "-") continue;
+    total += Number(addedStr ?? 0) + Number(deletedStr ?? 0);
+  }
+  return total;
+}
+
+function isTestFile(filePath: string, policy: RiskPolicyConfig): boolean {
+  return policy.anti_tamper.test_file_patterns.some((pattern) =>
+    minimatch(filePath, pattern, { dot: true })
+  );
+}
+
+function escalateOneLevel(level: RiskLevel): RiskLevel {
+  if (level === "L0") return "L1";
+  return "L2";
+}
+
+/**
+ * 三因子风险等级判定：
+ * 1. 路径风险就高原则（特判：纯新增测试文件 status === 'A' 可按 L0 评估，改删已有测试最低 L1）
+ * 2. 变更规模上限（超过文件数或增删行数上限自动升一级）
+ * 3. 作者信任度（非可信作者发起的 L0 强制升为 L1）
+ */
+export function evaluateRiskLevel(
+  changedFiles: ChangedFileEntry[],
+  totalChangedLines: number,
+  trustedAuthor: boolean,
+  policy: RiskPolicyConfig
+): RiskLevel {
+  let highest: RiskLevel = "L0";
+  const order: Record<RiskLevel, number> = { L0: 0, L1: 1, L2: 2 };
+
+  for (const entry of changedFiles) {
+    let fileRisk: RiskLevel | null = null;
+
+    // 优先命中 L2，绝不因测试文件特判降低 L2 风险（例如 tests/auth/**）
+    if (policy.path_rules.L2.some((p) => minimatch(entry.path, p, { dot: true }))) {
+      fileRisk = "L2";
+    } else if (entry.status === "A" && isTestFile(entry.path, policy)) {
+      // 纯新增测试文件允许按 L0 评估，修改或删除已有测试仍归入 L1
+      fileRisk = "L0";
+    } else if (policy.path_rules.L1.some((p) => minimatch(entry.path, p, { dot: true }))) {
+      fileRisk = "L1";
+    } else if (policy.path_rules.L0.some((p) => minimatch(entry.path, p, { dot: true }))) {
+      fileRisk = "L0";
+    } else {
+      // 未知路径保守按 L1 处理
+      fileRisk = "L1";
+    }
+
+    if (order[fileRisk] > order[highest]) {
+      highest = fileRisk;
+    }
+  }
+
+  // 规模上限检查
+  const levelRule = policy.levels[highest];
+  if (
+    (levelRule.max_changed_files !== null && changedFiles.length > levelRule.max_changed_files) ||
+    (levelRule.max_changed_lines !== null && totalChangedLines > levelRule.max_changed_lines)
+  ) {
+    highest = escalateOneLevel(highest);
+  }
+
+  // 非可信作者不得走 L0 免人工审批通道
+  if (highest === "L0" && policy.levels.L0.require_trusted_author && !trustedAuthor) {
+    highest = "L1";
+  }
+
+  return highest;
+}
+
+export interface HostPostCheckOutcome {
+  ok: boolean;
+  violation?: "FORBIDDEN_PATH_TOUCHED" | "TEST_TAMPERING_DETECTED";
+  details: string[];
+  warnings: string[];
+  changedFiles: ChangedFileEntry[];
+  totalChangedLines: number;
+  /** 若门禁处于 observe 模式，记录本应拦截的问题但 ok 保持 true */
+  observedViolations: string[];
+}
+
+/**
+ * 宿主机侧不可绕过的后置校验：
+ * 1. 历史祖先完整性（防 reset/rebase）
+ * 2. 禁止修改/删除受保护路径（三点 Diff + --no-renames）
+ * 3. 双层防作弊：新增跳过标记 + 测试文件删除 + 测试断言净减少 + 动态基线对比
+ */
+export function runHostPostCheck(params: {
+  repoDir: string;
+  baseSha: string;
+  headSha: string;
+  forbiddenPaths: string[];
+  policy: RiskPolicyConfig;
+  baselineTests?: NormalizedTestSummary;
+  currentTests?: NormalizedTestSummary;
+}): HostPostCheckOutcome {
+  const { repoDir, baseSha, headSha, forbiddenPaths, policy, baselineTests, currentTests } =
+    params;
+  const warnings: string[] = [];
+  const observedViolations: string[] = [];
+
+  // 1. 禁止改写历史
+  if (!verifyIsAncestor(repoDir, baseSha, headSha)) {
+    return {
+      ok: false,
+      violation: "FORBIDDEN_PATH_TOUCHED",
+      details: [`检测到非法历史改写：${baseSha} 不再是 ${headSha} 的祖先提交`],
+      warnings,
+      changedFiles: [],
+      totalChangedLines: 0,
+      observedViolations,
+    };
+  }
+
+  const changedFiles = collectChangedFiles(repoDir, baseSha, headSha);
+  const totalChangedLines = countDiffLines(repoDir, baseSha, headSha);
+
+  // 2. 受保护/禁止路径校验（安全红线不受 observe 放宽，始终强制阻断）
+  const allForbidden = new Set([
+    ...forbiddenPaths,
+    ...policy.trusted_policy_origin.protected_files,
+  ]);
+  const violatedFiles = changedFiles.filter((entry) =>
+    Array.from(allForbidden).some((pattern) => minimatch(entry.path, pattern, { dot: true }))
+  );
+  if (violatedFiles.length > 0) {
+    return {
+      ok: false,
+      violation: "FORBIDDEN_PATH_TOUCHED",
+      details: violatedFiles.map(
+        (entry) => `触碰受保护/禁止修改路径 (${entry.status}): ${entry.path}`
+      ),
+      warnings,
+      changedFiles,
+      totalChangedLines,
+      observedViolations,
+    };
+  }
+
+  // 3. 防作弊校验（支持 off / observe / enforce 三态）
+  if (policy.gate_modes.anti_tamper === "off") {
+    return { ok: true, details: [], warnings, changedFiles, totalChangedLines, observedViolations };
+  }
+
+  const tamperHits: string[] = [];
+
+  // 3a. 禁止删除已有测试文件
+  if (policy.anti_tamper.block_test_file_deletion) {
+    for (const entry of changedFiles) {
+      if (entry.status === "D" && isTestFile(entry.path, policy)) {
+        tamperHits.push(`疑似弱化测试：删除已有测试文件 ${entry.path}`);
+      }
+    }
+  }
+
+  // 3b. 静态 Diff 检查（跳过标记 + 规避注释 + 测试文件断言净减少）
+  const diffText = safeGit(repoDir, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--unified=0",
+    `${baseSha}...${headSha}`,
+  ]);
+  const fileHunks = parseDiffByFile(diffText);
+
+  const skipRegexes = policy.anti_tamper.block_test_skip_patterns.map((p) => ({
+    raw: p,
+    regex: new RegExp(p),
+  }));
+  const warnRegexes = policy.anti_tamper.warn_suppression_patterns.map((p) => ({
+    raw: p,
+    regex: new RegExp(p),
+  }));
+  const assertionRegexes = policy.anti_tamper.assertion_patterns.map((p) => new RegExp(p));
+
+  for (const hunk of fileHunks) {
+    for (const line of hunk.added) {
+      for (const s of skipRegexes) {
+        if (s.regex.test(line)) {
+          tamperHits.push(`疑似弱化测试（${hunk.file} 新增 ${s.raw}）: ${line.slice(0, 100)}`);
+        }
+      }
+      for (const w of warnRegexes) {
+        if (w.regex.test(line)) {
+          warnings.push(`检测到检查规避注释（${hunk.file} 命中 ${w.raw}）: ${line.slice(0, 100)}`);
+        }
+      }
+    }
+
+    // 针对测试文件统计断言语句净变化，拦截“删断言换绿灯”
+    if (policy.anti_tamper.block_assertion_net_decrease && isTestFile(hunk.file, policy)) {
+      const addedAssertions = countMatchingLines(hunk.added, assertionRegexes);
+      const removedAssertions = countMatchingLines(hunk.removed, assertionRegexes);
+      if (removedAssertions > addedAssertions) {
+        tamperHits.push(
+          `疑似弱化测试（${hunk.file} 断言净减少 ${removedAssertions - addedAssertions} 处：+${addedAssertions}/-${removedAssertions}）`
+        );
+      }
+    }
+  }
+
+  // 3c. 动态测试与覆盖率基线对比
+  if (baselineTests && currentTests) {
+    if (
+      policy.anti_tamper.block_skipped_count_increase &&
+      currentTests.skipped > baselineTests.skipped
+    ) {
+      tamperHits.push(
+        `测试跳过数增加：基线 ${baselineTests.skipped} → 当前 ${currentTests.skipped}`
+      );
+    }
+    if (
+      policy.anti_tamper.block_executed_count_decrease &&
+      currentTests.executed < baselineTests.executed
+    ) {
+      tamperHits.push(
+        `执行测试总数减少：基线 ${baselineTests.executed} → 当前 ${currentTests.executed}`
+      );
+    }
+    if (
+      baselineTests.line_coverage_pct !== undefined &&
+      currentTests.line_coverage_pct !== undefined
+    ) {
+      const drop = baselineTests.line_coverage_pct - currentTests.line_coverage_pct;
+      if (drop > policy.anti_tamper.max_coverage_drop_percent) {
+        tamperHits.push(
+          `行覆盖率下降 ${drop.toFixed(2)}%（超过阈值 ${policy.anti_tamper.max_coverage_drop_percent}%）`
+        );
+      }
+    }
+  }
+
+  if (tamperHits.length > 0) {
+    if (policy.gate_modes.anti_tamper === "observe") {
+      observedViolations.push(...tamperHits);
+      return {
+        ok: true,
+        details: [],
+        warnings,
+        changedFiles,
+        totalChangedLines,
+        observedViolations,
+      };
+    }
+    return {
+      ok: false,
+      violation: "TEST_TAMPERING_DETECTED",
+      details: tamperHits,
+      warnings,
+      changedFiles,
+      totalChangedLines,
+      observedViolations,
+    };
+  }
+
+  return { ok: true, details: [], warnings, changedFiles, totalChangedLines, observedViolations };
+}
+
+/**
+ * 校验编码模型与安全语义评审模型是否同时满足：
+ * 1. 数据不出境/私有化白名单；
+ * 2. 异构要求下属于不同厂商家族（provider_family）。
+ */
+export function validateCompliantHeterogeneousPair(params: {
+  codingModelId: string;
+  securityModelId: string;
+  securityPolicy: SecurityPolicyConfig;
+}): { ok: boolean; reason?: string } {
+  const { codingModelId, securityModelId, securityPolicy } = params;
+  const codingEntry = securityPolicy.allowed_models.find((m) => m.id === codingModelId);
+  const securityEntry = securityPolicy.allowed_models.find((m) => m.id === securityModelId);
+
+  if (!codingEntry) {
+    return { ok: false, reason: `编码模型未在合规白名单内: ${codingModelId}` };
+  }
+  if (!securityEntry) {
+    return { ok: false, reason: `安全评审模型未在合规白名单内: ${securityModelId}` };
+  }
+  if (securityPolicy.data_residency.enforce_no_cross_border) {
+    const allowedTiers = new Set(securityPolicy.data_residency.allowed_residency_tiers);
+    if (!allowedTiers.has(codingEntry.residency)) {
+      return { ok: false, reason: `编码模型数据驻留层级不合规: ${codingEntry.residency}` };
+    }
+    if (!allowedTiers.has(securityEntry.residency)) {
+      return { ok: false, reason: `安全评审模型数据驻留层级不合规: ${securityEntry.residency}` };
+    }
+  }
+  if (!securityEntry.roles.includes("security_review")) {
+    return { ok: false, reason: `模型未被授权用于安全评审角色: ${securityModelId}` };
+  }
+  if (codingEntry.provider_family === securityEntry.provider_family) {
+    return {
+      ok: false,
+      reason: `异构模型校验失败：编码与安全评审同属厂商家族 ${codingEntry.provider_family}`,
+    };
+  }
+  return { ok: true };
+}
+
+interface ParsedFileHunk {
+  file: string;
+  added: string[];
+  removed: string[];
+}
+
+function parseDiffByFile(diffText: string): ParsedFileHunk[] {
+  const result: ParsedFileHunk[] = [];
+  let current: ParsedFileHunk | null = null;
+
+  for (const line of diffText.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      current = null;
+      continue;
+    }
+    if (line.startsWith("+++ b/")) {
+      const file = line.slice(6).trim();
+      current = { file, added: [], removed: [] };
+      result.push(current);
+      continue;
+    }
+    if (line.startsWith("--- a/") && !current) {
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      current.added.push(line.slice(1));
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      current.removed.push(line.slice(1));
+    }
+  }
+  return result;
+}
+
+function countMatchingLines(lines: string[], regexes: RegExp[]): number {
+  let count = 0;
+  for (const line of lines) {
+    if (regexes.some((r) => r.test(line))) {
+      count += 1;
+    }
+  }
+  return count;
+}
