@@ -1,6 +1,6 @@
 # RedDragon 安全评审与供应链治理规范（SECURITY_GATE）
 
-> **版本**：v2.1（已锁定：GitHub Actions · 严格数据不出境/私有化模型）
+> **版本**：v2.2（已更新：GitHub Actions · 白名单 + 零数据留存 ZDR + 按仓可选强制不出境）
 > **对应配置**：`policies/security-policy.yaml`、GitHub Actions 流水线
 > **核心原则**：确定性扫描先行、合规异构模型语义补盲、双工作区最小权限、**严格数据不出境**、防 Prompt Injection 外泄与越权触发。
 
@@ -92,11 +92,11 @@
    * 评审 LLM API Key、飞书自建应用凭证（App ID / Secret / Encrypt Key / Verification Token）：仅注入内网可信 CI 与编排器后端，**永不进入沙箱容器**。
    * 编码执行 LLM 调用：通过内部 **LLM 网关** 中转，网关给容器签发带 TTL 与单任务金额上限的短时令牌，并记录真实模型与厂商家族。
 2. **日志脱敏**：编排器在归档 `artifacts/`、向 LLM 回灌 `feedback.log`、发送飞书卡片前，统一过脱敏过滤器（正则遮蔽 `Bearer *`、`sk-*`、`ghp_*`、Webhook URL、私钥块）。
-3. **代码与数据不出境硬红线（已锁定）**：
-   * 本项目**强制要求代码与任务上下文不出境**，严禁调用任何境外云端模型 API、未经审批的 SaaS 代码评审服务或第三方遥测端点。
-   * **推荐采用 GitHub Self-Hosted Runner**：将 PR 双工作区、沙箱容器、私有化 LLM 网关、飞书回调服务均部署在企业内网/境内合规云 VPC 中，避免源码经由境外托管 Runner 节点中转或留存。
-   * **LLM 网关强制白名单**：`security-policy.yaml` 明确列出批准的 `allowed_models`（仅 `on_prem` 私有化部署或 `cn_compliant` 境内合规且签署零数据留存 ZDR 协议的端点），未在白名单内的模型请求由网关直接返回 `403`。
-   * **CLI 遥测阻断**：出网代理层按域名黑名单/白名单 `DENY ALL` 封堵全部境外遥测、错误上报、自动更新检查域名；容器运行环境默认注入禁遥测变量。
+3. **模型白名单与零数据留存（ZDR）约束**：
+   * 允许使用 `security-policy.yaml` 中批准的 `on_prem`、`cn_compliant` 以及显式声明 `zero_data_retention: true` 的境外官方 API（`global_zdr`，如 Anthropic / OpenAI / Google 官方端点）。
+   * 敏感业务仓可随时将 `enforce_no_cross_border` 切换为 `true`，收紧为仅允许私有化或境内合规模型；推荐内网敏感仓配合 **GitHub Self-Hosted Runner**。
+   * **LLM 网关强制白名单**：未登记在 `allowed_models`、或 `global_zdr` 未声明 `zero_data_retention: true` 的请求由网关与客户端直接拦截。
+   * **CLI 遥测阻断**：出网代理层按 `DENY ALL` 封堵容器内直连外部模型与遥测域名；所有推理统一经由受控网关转发，并注入禁遥测环境变量。
    * **飞书卡片脱敏约束**：仅向飞书发送变更摘要、风险等级、计数与内网证据链接，**严禁在飞书卡片正文粘贴大段私有源码、凭证或完整堆栈**。
 
 ---

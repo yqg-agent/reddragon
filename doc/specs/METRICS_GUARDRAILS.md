@@ -1,6 +1,6 @@
 # RedDragon 效能、护栏指标与 Eval 评测规范（METRICS_GUARDRAILS）
 
-> **版本**：v2.1（已锁定：自适应栈 · GitHub Actions · 飞书 · 无 APM/灰度设施 · 数据不出境）
+> **版本**：v2.2（已更新：自适应栈 · GitHub Actions · 飞书 · 无 APM/灰度设施 · 白名单/ZDR）
 > **对应目录**：`evals/`、`harness/prompt-audit/`、`orchestrator/src/reviewers/`
 > **核心原则**：**没有 Eval 盲测集就没有真正的“自进化”**；节省审批时间如果导致回滚率上升，只是把成本转移到了线上救火。
 

@@ -4,7 +4,7 @@
 > **状态**：设计定稿（可进入 Phase 0/1 实施）
 > **适用仓库**：`yqg-agent/reddragon`
 > **参考依据**：`doc/references/` 下 4 份工程实践文档
-> **已锁定约束**：技术栈**自适应** · **GitHub Actions** · **飞书**自建应用审批 · **暂无** K8s 灰度/Feature Flag/APM 平台 · **严格数据不出境/私有化模型**
+> **已锁定约束**：技术栈**自适应** · **GitHub Actions** · **飞书**自建应用审批 · **暂无** K8s 灰度/Feature Flag/APM 平台 · **白名单模型（含境外官方 ZDR / 境内合规 / 私有化）**
 > **定位说明**：本方案在保留原 PDF 草案（未修改）合理分层思路的基础上，系统性修复了其**信任边界倒置、规则可绕过、规范缺失、代码/协议 Bug 及参考经验遗漏**等问题，并按已锁定的 5 项环境约束收敛为可直接落地的架构设计。
 
 ---
@@ -231,7 +231,7 @@ reddragon/
 | **代码托管与 CI 平台** | **GitHub + GitHub Actions** | 全面对齐 Branch Protection / Rulesets、Merge Queue、Actions 双工作区隔离、Environments 审批保护与 Action 固定 Commit SHA |
 | **审批与通知渠道** | **飞书（自建应用）** | 不引入 Discord/Slack 依赖；实现飞书 Interactive Card + `X-Lark-Signature` 验签回调 + `code === 0` 业务码校验 + `open_id ↔ GitHub login` 映射 |
 | **灰度 / Flag / 指标平台** | **暂无** | 交付层不依赖 K8s/Argo Rollouts/Prometheus/Feature Flag；MVP 采用 **GitHub Environments + Staging 自动部署 + 轻量 HTTP/CLI 探活 + 人工确认生产发布 + Artifact/Tag 一键回滚**，预留 `ReleaseDriver` 接口供未来平滑接入灰度平台 |
-| **数据合规与模型路由** | **严格数据不出境 / 私有化模型** | LLM 网关与出网代理硬阻断境外 API 与 CLI 遥测上报；所有编码、评审、投票、语义审计模型必须来自私有化/境内合规白名单；异构安全评审配对限定在白名单内的**不同合规厂商/模型家族**之间 |
+| **数据合规与模型路由** | **白名单 + ZDR + 异构校验** | 允许私有化（`on_prem`）、境内合规（`cn_compliant`）及境外官方零数据留存 API（`global_zdr`，必须显式 `zero_data_retention: true`）；敏感仓可随时将 `enforce_no_cross_border` 设为 `true` 收紧为强制不出境；容器仍禁直连外网与遥测，所有调用经受控网关转发并保留不同厂商家族异构校验 |
 
 ### 7.2 推荐编排器选型
 

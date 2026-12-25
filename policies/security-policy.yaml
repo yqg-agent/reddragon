@@ -1,17 +1,35 @@
 schema_version: "2.1"
 
-# 数据不出境合规约束（硬性阻断）
+# 模型合规与驻留约束：支持私有化、境内合规及境外官方零数据留存（ZDR）API；
+# 若某个内部敏感仓需要强制数据不出境，只需将 enforce_no_cross_border 设为 true 并收窄 tiers。
 data_residency:
-  enforce_no_cross_border: true
-  allowed_residency_tiers: ["on_prem", "cn_compliant"]
+  enforce_no_cross_border: false
+  allowed_residency_tiers: ["on_prem", "cn_compliant", "global_zdr"]
   block_cli_telemetry: true
   forbidden_egress_methods: ["POST", "PUT", "PATCH"]
   allow_post_only_to:
     - "reddragon-llm-gateway"
 
-# 私有化 / 境内合规模型白名单（示例，请按企业实际部署端点替换）
-# 安全语义评审要求 provider_family 与编码实际使用的 provider_family 不同
+# 模型白名单（安全语义评审要求 provider_family 与编码实际使用的 provider_family 不同）
+# 所有调用均须经由受控 LLM 网关，且 global_zdr 条目必须显式确认 zero_data_retention: true
 allowed_models:
+  # --- 境外官方合规 ZDR 模型（默认启用示例） ---
+  - id: "anthropic-claude-sonnet"
+    provider_family: "anthropic"
+    residency: "global_zdr"
+    zero_data_retention: true
+    roles: ["coding", "bug_review", "voter", "security_review"]
+  - id: "openai-gpt-5"
+    provider_family: "openai"
+    residency: "global_zdr"
+    zero_data_retention: true
+    roles: ["coding", "bug_review", "voter", "security_review"]
+  - id: "google-gemini-pro"
+    provider_family: "google"
+    residency: "global_zdr"
+    zero_data_retention: true
+    roles: ["bug_review", "voter", "security_review"]
+  # --- 私有化 / 境内合规模型（敏感仓或按需切换） ---
   - id: "onprem-deepseek-coder"
     provider_family: "deepseek"
     residency: "on_prem"

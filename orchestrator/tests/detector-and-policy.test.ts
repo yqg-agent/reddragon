@@ -372,5 +372,58 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
       }).ok,
       true
     );
+
+    // global_zdr：允许声明 ZDR 的官方模型（关闭强制不出境时），拒绝未声明 ZDR 或强制不出境模式
+    const zdrPolicy: SecurityPolicyConfig = {
+      ...BASE_SECURITY_POLICY,
+      data_residency: {
+        ...BASE_SECURITY_POLICY.data_residency,
+        enforce_no_cross_border: false,
+        allowed_residency_tiers: ["on_prem", "cn_compliant", "global_zdr"],
+      },
+      allowed_models: [
+        ...BASE_SECURITY_POLICY.allowed_models,
+        {
+          id: "anthropic-zdr",
+          provider_family: "anthropic",
+          residency: "global_zdr",
+          zero_data_retention: true,
+          roles: ["coding", "security_review"],
+        },
+        {
+          id: "openai-no-zdr",
+          provider_family: "openai",
+          residency: "global_zdr",
+          roles: ["security_review"],
+        },
+      ],
+    };
+    assert.equal(
+      validateCompliantHeterogeneousPair({
+        codingModelId: "anthropic-zdr",
+        securityModelId: "onprem-qwen",
+        securityPolicy: zdrPolicy,
+      }).ok,
+      true
+    );
+    assert.equal(
+      validateCompliantHeterogeneousPair({
+        codingModelId: "anthropic-zdr",
+        securityModelId: "openai-no-zdr",
+        securityPolicy: zdrPolicy,
+      }).ok,
+      false
+    );
+    assert.equal(
+      validateCompliantHeterogeneousPair({
+        codingModelId: "anthropic-zdr",
+        securityModelId: "onprem-qwen",
+        securityPolicy: {
+          ...zdrPolicy,
+          data_residency: { ...zdrPolicy.data_residency, enforce_no_cross_border: true },
+        },
+      }).ok,
+      false
+    );
   });
 });

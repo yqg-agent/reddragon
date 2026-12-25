@@ -378,7 +378,8 @@ export function runHostPostCheck(params: {
 
 /**
  * 校验编码模型与安全语义评审模型是否同时满足：
- * 1. 数据不出境/私有化白名单；
+ * 1. 模型位于白名单且驻留层级符合当前仓库策略（开启 enforce_no_cross_border 时仅允许 on_prem/cn_compliant；
+ *    使用 global_zdr 时必须显式声明 zero_data_retention === true）；
  * 2. 异构要求下属于不同厂商家族（provider_family）。
  */
 export function validateCompliantHeterogeneousPair(params: {
@@ -396,15 +397,23 @@ export function validateCompliantHeterogeneousPair(params: {
   if (!securityEntry) {
     return { ok: false, reason: `安全评审模型未在合规白名单内: ${securityModelId}` };
   }
-  if (securityPolicy.data_residency.enforce_no_cross_border) {
-    const allowedTiers = new Set(securityPolicy.data_residency.allowed_residency_tiers);
-    if (!allowedTiers.has(codingEntry.residency)) {
-      return { ok: false, reason: `编码模型数据驻留层级不合规: ${codingEntry.residency}` };
+
+  const allowedTiers = new Set(securityPolicy.data_residency.allowed_residency_tiers);
+  for (const [label, entry] of [
+    ["编码模型", codingEntry],
+    ["安全评审模型", securityEntry],
+  ] as const) {
+    if (!allowedTiers.has(entry.residency)) {
+      return { ok: false, reason: `${label}数据驻留层级未获批准: ${entry.residency}` };
     }
-    if (!allowedTiers.has(securityEntry.residency)) {
-      return { ok: false, reason: `安全评审模型数据驻留层级不合规: ${securityEntry.residency}` };
+    if (securityPolicy.data_residency.enforce_no_cross_border && entry.residency === "global_zdr") {
+      return { ok: false, reason: `${label}在强制不出境模式下禁止使用 global_zdr: ${entry.id}` };
+    }
+    if (entry.residency === "global_zdr" && entry.zero_data_retention !== true) {
+      return { ok: false, reason: `${label}使用 global_zdr 时必须声明 zero_data_retention: true (${entry.id})` };
     }
   }
+
   if (!securityEntry.roles.includes("security_review")) {
     return { ok: false, reason: `模型未被授权用于安全评审角色: ${securityModelId}` };
   }

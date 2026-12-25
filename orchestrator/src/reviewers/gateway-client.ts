@@ -100,17 +100,22 @@ export class CompliantGatewayReviewClient implements LlmReviewClient {
   private assertModelCompliant(modelId: string): void {
     const entry = this.opts.securityPolicy.allowed_models.find((m) => m.id === modelId);
     if (!entry) {
-      throw new Error(`合规拦截：模型未在私有化/合规白名单内 (${modelId})`);
+      throw new Error(`合规拦截：模型未在白名单内 (${modelId})`);
     }
-    if (this.opts.securityPolicy.data_residency.enforce_no_cross_border) {
-      const allowedTiers = new Set(
-        this.opts.securityPolicy.data_residency.allowed_residency_tiers
-      );
-      if (!allowedTiers.has(entry.residency)) {
-        throw new Error(
-          `合规拦截：模型 ${modelId} 数据驻留层级不合规 (${entry.residency})`
-        );
-      }
+    const allowedTiers = new Set(
+      this.opts.securityPolicy.data_residency.allowed_residency_tiers
+    );
+    if (!allowedTiers.has(entry.residency)) {
+      throw new Error(`合规拦截：模型 ${modelId} 数据驻留层级未获批准 (${entry.residency})`);
+    }
+    if (
+      this.opts.securityPolicy.data_residency.enforce_no_cross_border &&
+      entry.residency === "global_zdr"
+    ) {
+      throw new Error(`合规拦截：强制不出境模式下禁止调用 global_zdr 模型 (${modelId})`);
+    }
+    if (entry.residency === "global_zdr" && entry.zero_data_retention !== true) {
+      throw new Error(`合规拦截：global_zdr 模型必须显式声明 zero_data_retention: true (${modelId})`);
     }
   }
 }

@@ -1,6 +1,6 @@
 # RedDragon Agent 无关执行器与沙箱规范（HARNESS_SPEC）
 
-> **版本**：v2.1（已锁定：技术栈自适应 · GitHub Actions · 数据不出境/私有化模型）
+> **版本**：v2.2（已更新：技术栈自适应 · GitHub Actions · 白名单/ZDR 受控网关）
 > **对应模块**：`harness/`、`orchestrator/src/runner/`、`skills/verify/`
 > **核心原则**：Agent 即无状态受限插件；约束在环境与宿主机，不在 Prompt；**沙箱产出物默认不可信**；**工具链按目标仓库自动探测**。
 

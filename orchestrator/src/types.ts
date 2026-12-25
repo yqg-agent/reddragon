@@ -9,7 +9,7 @@ export type GateMode = "off" | "observe" | "enforce";
 
 export type TaskMode = "IMPLEMENT" | "LOCAL_FIX" | "REVIEW_FIX";
 
-export type ResidencyTier = "on_prem" | "cn_compliant";
+export type ResidencyTier = "on_prem" | "cn_compliant" | "global_zdr";
 
 export type WorkflowState =
   | "INTAKE"

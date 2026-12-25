@@ -1,6 +1,6 @@
 # RedDragon 变更风险分级与门禁策略规范（RISK_POLICY）
 
-> **版本**：v2.1（已锁定：技术栈自适应 · GitHub Actions · 飞书审批 · 数据不出境/私有化模型）
+> **版本**：v2.2（已更新：支持境外官方 ZDR 白名单模型，保留异构校验与按仓强制不出境开关）
 > **对应配置**：`policies/risk-policy.yaml`、`CODEOWNERS`、GitHub Rulesets
 > **核心原则**：**风险由变更本身决定（就高原则），轻审批通道仅对可信作者开放，所有新门禁先跑 Observe 模式。**
 
@@ -62,10 +62,10 @@
    * **覆盖率红线**：核心模块行覆盖率/分支覆盖率较基线下降超过 `1.0%` 直接阻断。
    * **Flaky 测试禁令**：严禁 Agent 通过加 `sleep`、加循环重试或 `skip` 掩盖不稳定测试；找不到根因时必须上报人工或按规范记录原因后移除。
 
-### 3.3 厂商级异构模型校验（严格限定在不出境/私有化白名单内）
-* 编排器从 **内部私有化 LLM 网关审计日志** 获取本次编码实际使用的 `provider_family` 与 `data_residency`。
-* **合规前提**：编码、Bug 评审、投票复核、安全语义评审使用的所有模型，**必须**属于 `security-policy.yaml` 批准的私有化/境内合规白名单（`data_residency` 为 `on_prem` 或 `cn_compliant`），严禁为凑“异构”而调用境外 API。
-* **异构规则**：当 `require_heterogeneous_security_review == true` 时，安全评审模型的 `provider_family` **必须不同于** 编码模型的 `provider_family`（例如编码用某厂商私有部署模型，安全评审用另一不同厂商家族的私有部署/境内合规模型；仅换同家族不同参数尺寸不视为异构）。若无法确认编码模型来源，保守拦截并升级人工。
+### 3.3 厂商级异构模型校验（限定在白名单 + ZDR 合规端点内）
+* 编排器从 **受控 LLM 网关审计日志** 获取本次编码实际使用的 `provider_family` 与 `residency`。
+* **合规前提**：所有模型必须属于 `security-policy.yaml` 的 `allowed_models`（支持 `on_prem`、`cn_compliant` 及显式声明 `zero_data_retention: true` 的 `global_zdr`）；若仓库开启 `enforce_no_cross_border: true`，则禁止 `global_zdr`。
+* **异构规则**：当 `require_heterogeneous_security_review == true` 时，安全评审模型的 `provider_family` **必须不同于** 编码模型的 `provider_family`（仅换同家族不同参数尺寸不视为异构）。若无法确认编码模型来源，保守拦截并升级人工。
 
 ### 3.4 Commit SHA 强绑定与告警豁免权
 * **任何新 Commit 推入 PR**，所有历史 AI 评审结论与人类审批自动失效，必须基于新 `head_sha` 重新评审/审批。
