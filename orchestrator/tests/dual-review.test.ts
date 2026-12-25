@@ -204,11 +204,16 @@ describe("DualReviewEngine 双轨评审与收敛测试", () => {
   it("第 2 轮仅审增量 Diff，过滤已忽略 fingerprint，并严格限制 Nit 上限为 3", async () => {
     const round1Sha = commitFile(repoDir, "src/a.ts", "export const a = 1;\n", "round1");
     const round2Sha = commitFile(repoDir, "src/b.ts", "export const b = 2;\n", "round2");
-    const seenPrompts: string[] = [];
+    const bugPrompts: string[] = [];
+    const securityPrompts: string[] = [];
 
     const llm: LlmReviewClient = {
       completeJson: async <T>(params: { model: string; systemPrompt: string; userPrompt: string }) => {
-        seenPrompts.push(params.userPrompt);
+        if (params.systemPrompt.includes("独立安全审计专家")) {
+          securityPrompts.push(params.userPrompt);
+        } else {
+          bugPrompts.push(params.userPrompt);
+        }
         if (params.systemPrompt.includes("复核员")) {
           return {
             verified: [
@@ -252,8 +257,14 @@ describe("DualReviewEngine 双轨评审与收敛测试", () => {
     assert.equal(report.incremental, true);
     assert.equal(report.passed, true);
     assert.equal(report.nitFindings.length, 3);
-    assert.ok(seenPrompts.every((p) => !p.includes("export const a = 1")));
-    assert.ok(seenPrompts.some((p) => p.includes("export const b = 2")));
+    // P0-1 契约：Track A（Bug/Voter）仅审增量 Diff，Track B（安全语义评审）始终审全量 Diff
+    assert.ok(bugPrompts.every((p) => !p.includes("export const a = 1")));
+    assert.ok(bugPrompts.some((p) => p.includes("export const b = 2")));
+    assert.ok(
+      securityPrompts.some(
+        (p) => p.includes("export const a = 1") && p.includes("export const b = 2")
+      )
+    );
   });
 
   it("确定性安全工具告警不受 Voter 丢弃且始终阻断，同厂商模型配对抛出合规错误", async () => {
