@@ -153,7 +153,7 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     rmSync(reportDir, { recursive: true, force: true });
   });
 
-  it("归并 Gitleaks / Semgrep 报告，发现高危时直接阻断", () => {
+  it("归并 Gitleaks / Semgrep 报告，发现高危时直接阻断", async () => {
     const gitleaksPath = join(reportDir, "gitleaks.json");
     const semgrepPath = join(reportDir, "semgrep.json");
     writeFileSync(
@@ -176,7 +176,7 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
       "utf-8"
     );
 
-    const res = runCiGate({
+    const res = await runCiGate({
       prRepoDir: prDir,
       trustedRepoDir: trustedDir,
       trustedRef: "main",
@@ -192,8 +192,8 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.ok(res.summaryMarkdown.includes("BLOCKED"));
   });
 
-  it("无安全告警且未触碰受保护路径时通过，非可信作者 L0 升为 L1", () => {
-    const res = runCiGate({
+  it("无安全告警且未触碰受保护路径时通过，非可信作者 L0 升为 L1", async () => {
+    const res = await runCiGate({
       prRepoDir: prDir,
       trustedRepoDir: trustedDir,
       trustedRef: "main",
