@@ -113,10 +113,10 @@ describe("dispatch 端到端闭环联调测试", () => {
         completeJson: async <T>() => ({ findings: [] }) as T,
       },
       models: {
-        defaultCodingModelId: "onprem-deepseek-coder",
-        bugScannerModelId: "onprem-qwen-coder",
-        voterModelId: "onprem-qwen-coder",
-        securityReviewerModelId: "onprem-qwen-coder",
+        defaultCodingModelId: "glm-5.3-flash",
+        bugScannerModelId: "glm-5.3-flash",
+        voterModelId: "glm-5.3-flash",
+        securityReviewerModelId: "qwen4-free",
       },
     });
 

@@ -217,10 +217,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     task,
     dryRun,
     models: {
-      defaultCodingModelId: process.env.REDDRAGON_CODING_MODEL ?? "onprem-deepseek-coder",
-      bugScannerModelId: process.env.REDDRAGON_BUG_MODEL ?? "onprem-qwen-coder",
-      voterModelId: process.env.REDDRAGON_VOTER_MODEL ?? "onprem-qwen-coder",
-      securityReviewerModelId: process.env.REDDRAGON_SECURITY_MODEL ?? "onprem-qwen-coder",
+      defaultCodingModelId: process.env.REDDRAGON_CODING_MODEL ?? "glm-5.3-flash",
+      bugScannerModelId: process.env.REDDRAGON_BUG_MODEL ?? "glm-5.3-flash",
+      voterModelId: process.env.REDDRAGON_VOTER_MODEL ?? "glm-5.3-flash",
+      securityReviewerModelId: process.env.REDDRAGON_SECURITY_MODEL ?? "qwen4-free",
     },
   })
     .then((outcome) => {

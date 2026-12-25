@@ -12,8 +12,42 @@ data_residency:
 
 # 模型白名单（安全语义评审要求 provider_family 与编码实际使用的 provider_family 不同）
 # 所有调用均须经由受控 LLM 网关，且 global_zdr 条目必须显式确认 zero_data_retention: true
+# 当前默认配对：
+#   - 编码 / Bug 评审 / 投票：glm-5.3-flash（zhipu, cn_compliant, https://open.bigmodel.cn/api/coding/paas/v4）
+#   - 异构安全语义评审：qwen4-free（qwen, on_prem, http://127.0.0.1:8008）
 allowed_models:
-  # --- 境外官方合规 ZDR 模型（默认启用示例） ---
+  # --- 当前默认启用的真实配对 ---
+  - id: "glm-5.3-flash"
+    provider_family: "zhipu"
+    residency: "cn_compliant"
+    zero_data_retention: true
+    roles: ["coding", "bug_review", "voter", "security_review"]
+  - id: "qwen4-free"
+    provider_family: "qwen"
+    residency: "on_prem"
+    roles: ["coding", "bug_review", "voter", "security_review"]
+  # --- 备用白名单（按需切换，仍受异构厂商家族校验） ---
+  - id: "glm-5.3"
+    provider_family: "zhipu"
+    residency: "cn_compliant"
+    zero_data_retention: true
+    roles: ["coding", "bug_review", "voter", "security_review"]
+  - id: "glm-5.4"
+    provider_family: "zhipu"
+    residency: "cn_compliant"
+    zero_data_retention: true
+    roles: ["coding", "bug_review", "security_review"]
+  - id: "deepseek-v4.1-flash-1214"
+    provider_family: "deepseek"
+    residency: "cn_compliant"
+    zero_data_retention: true
+    roles: ["coding", "bug_review", "security_review"]
+  - id: "kimi-for-coding"
+    provider_family: "kimi"
+    residency: "cn_compliant"
+    zero_data_retention: true
+    roles: ["coding", "bug_review", "security_review"]
+  # --- 境外官方合规 ZDR 模型（可选） ---
   - id: "anthropic-claude-sonnet"
     provider_family: "anthropic"
     residency: "global_zdr"
@@ -29,20 +63,6 @@ allowed_models:
     residency: "global_zdr"
     zero_data_retention: true
     roles: ["bug_review", "voter", "security_review"]
-  # --- 私有化 / 境内合规模型（敏感仓或按需切换） ---
-  - id: "onprem-deepseek-coder"
-    provider_family: "deepseek"
-    residency: "on_prem"
-    roles: ["coding", "bug_review", "security_review"]
-  - id: "onprem-qwen-coder"
-    provider_family: "qwen"
-    residency: "on_prem"
-    roles: ["coding", "bug_review", "voter", "security_review"]
-  - id: "cn-glm-compliant"
-    provider_family: "zhipu"
-    residency: "cn_compliant"
-    zero_data_retention: true
-    roles: ["voter", "security_review"]
 
 # 确定性安全扫描工具严重度到门禁级别映射
 scanner_mapping:
