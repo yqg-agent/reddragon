@@ -35,6 +35,7 @@ fi
 
 TASK_ID="${1:-RD-PILOT-$(date +%Y%m%d%H%M)}"
 OBJECTIVE="${2:-在 doc/design/PILOT_NOTE.md 中新增一段简短说明，记录 RedDragon 本地沙箱首次试跑已完成}"
+BASE_BRANCH="${PILOT_BASE_BRANCH:-main}"
 WORKTREE_DIR="${REPO_ROOT}/.reddragon-local/worktrees/${TASK_ID}"
 WORK_BRANCH="agent/$(echo "$TASK_ID" | tr '[:upper:]' '[:lower:]')"
 DB_PATH="${REPO_ROOT}/.reddragon-local/pilot-state.db"
@@ -45,7 +46,7 @@ if [[ -d "$WORKTREE_DIR" ]]; then
 fi
 # 使用独立克隆而非 git worktree，避免容器内找不到宿主机 .git/worktrees 路径，
 # 同时彻底隔离主仓 .git 目录与远端配置（零凭据强隔离）。
-git clone --no-hardlinks --branch main "$REPO_ROOT" "$WORKTREE_DIR" >/dev/null
+git clone --no-hardlinks --branch "$BASE_BRANCH" "$REPO_ROOT" "$WORKTREE_DIR" >/dev/null
 git -C "$WORKTREE_DIR" remote remove origin
 git -C "$WORKTREE_DIR" checkout -B "$WORK_BRANCH" >/dev/null
 
@@ -63,6 +64,8 @@ export REDDRAGON_CODING_MODEL="${REDDRAGON_CODING_MODEL:-glm-5.3-flash}"
 export REDDRAGON_BUG_MODEL="${REDDRAGON_BUG_MODEL:-glm-5.3-flash}"
 export REDDRAGON_VOTER_MODEL="${REDDRAGON_VOTER_MODEL:-glm-5.3-flash}"
 export REDDRAGON_SECURITY_MODEL="${REDDRAGON_SECURITY_MODEL:-qwen4-free}"
+# 通过通用路由 JSON 注入本机试跑端点（仅传递 URL 与环境变量名，严禁写入明文 API Key）
+export REDDRAGON_MODEL_ROUTES_JSON="{\"${REDDRAGON_CODING_MODEL}\":{\"baseUrl\":\"${ZHIPU_OPENAI_BASE_URL:-https://open.bigmodel.cn/api/coding/paas/v4}\",\"apiKeyEnv\":\"ZHIPU_API_KEY\"},\"${REDDRAGON_SECURITY_MODEL}\":{\"baseUrl\":\"${OMLX_BASE_URL:-http://127.0.0.1:8008}\",\"apiKeyEnv\":\"OMLX_API_KEY\"}}"
 export REDDRAGON_DOCKER_NETWORK="${REDDRAGON_DOCKER_NETWORK:-bridge}"
 
 echo "[pilot] 任务 ID: ${TASK_ID}"
@@ -72,7 +75,8 @@ echo "[pilot] 编码/评审: ${REDDRAGON_CODING_MODEL:-glm-5.3-flash} | 异构�
 (cd orchestrator && npx tsx src/entries/dispatch.ts \
   --repo-dir "$WORKTREE_DIR" \
   --isolated \
-  --trusted-ref "main" \
+  --base-branch "$BASE_BRANCH" \
+  --trusted-ref "$BASE_BRANCH" \
   --db-path "$DB_PATH" \
   --archive-dir "${REPO_ROOT}/.reddragon-local/artifacts" \
   --task-id "$TASK_ID" \

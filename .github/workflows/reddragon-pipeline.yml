@@ -68,7 +68,8 @@ jobs:
             exit 1
           fi
           # 不加 --error 时，semgrep 检出漏洞返回 0 并写入 JSON 报告；发生崩溃或配置错误返回非 0 直接阻断
-          semgrep scan --metrics=off --offline \
+          # semgrep 1.106+ 不再提供 --offline 开关，仅传本地规则目录并配合 --metrics=off 即完全离线执行
+          semgrep scan --metrics=off \
             --json --output="${RUNNER_TEMP}/rd-reports/semgrep.json" \
             --config="$OFFLINE_RULES" ./pr-workspace
 

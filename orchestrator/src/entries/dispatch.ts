@@ -377,6 +377,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       apiKeyEnv: route.api_key_env,
     };
   }
+  // 支持通过通用环境变量注入模型路由 JSON（仅含端点地址与密钥环境变量名，不含明文密钥）
+  if (process.env.REDDRAGON_MODEL_ROUTES_JSON) {
+    const envRoutes = JSON.parse(process.env.REDDRAGON_MODEL_ROUTES_JSON) as Record<
+      string,
+      ModelEndpointRoute
+    >;
+    Object.assign(configRoutes, envRoutes);
+  }
   const gatewayBaseUrl =
     process.env.LLM_GATEWAY_URL ?? repoConfig?.gateway?.default_base_url;
   const hasRealGateway =

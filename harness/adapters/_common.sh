@@ -97,7 +97,7 @@ rd_verify_commit_and_report() {
       exit 40
     fi
     set +e
-    "$RD_VERIFY_CMD" > "${RD_ARTIFACTS_DIR}/verify.log" 2>&1
+    RD_REPO_DIR="$RD_REPO_DIR" "$RD_VERIFY_CMD" > "${RD_ARTIFACTS_DIR}/verify.log" 2>&1
     verify_exit=$?
     set -e
   fi
