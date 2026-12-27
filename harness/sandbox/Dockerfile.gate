@@ -1,0 +1,41 @@
+# RedDragon 不可变门禁镜像（Zone 1）：两阶段极简只读构建
+# 构建示例：docker build -f harness/sandbox/Dockerfile.gate -t reddragon-gate:local .
+ARG NODE_BASE_IMAGE=node:22-slim
+
+FROM ${NODE_BASE_IMAGE} AS builder
+WORKDIR /src
+COPY . .
+RUN cd orchestrator && npm ci --ignore-scripts && npm run build:pkg
+
+FROM ${NODE_BASE_IMAGE} AS runtime
+ARG GITLEAKS_VERSION=8.24.2
+ARG GITLEAKS_SHA256=""
+ARG SEMGREP_VERSION=1.106.0
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git ca-certificates curl python3 python3-venv \
+  && rm -rf /var/lib/apt/lists/* \
+  && ARCH="$(dpkg --print-architecture)" \
+  && if [ "$ARCH" = "arm64" ]; then GL_ARCH="arm64"; else GL_ARCH="x64"; fi \
+  && curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" -o /tmp/gitleaks.tgz \
+  && if [ -n "$GITLEAKS_SHA256" ]; then echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tgz" | sha256sum -c -; fi \
+  && tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks \
+  && rm -f /tmp/gitleaks.tgz \
+  && python3 -m venv /opt/semgrep-venv \
+  && /opt/semgrep-venv/bin/pip install --no-cache-dir "semgrep==${SEMGREP_VERSION}" \
+  && ln -s /opt/semgrep-venv/bin/semgrep /usr/local/bin/semgrep
+
+WORKDIR /opt/reddragon
+COPY orchestrator/package.json orchestrator/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
+COPY --from=builder /src/orchestrator/dist ./dist
+COPY --from=builder /src/orchestrator/bundled-assets ./assets
+
+ENV REDDRAGON_ASSETS_DIR=/opt/reddragon/assets \
+    SEMGREP_SEND_METRICS=off \
+    DO_NOT_TRACK=1 \
+    GIT_CONFIG_NOSYSTEM=1 \
+    GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_TERMINAL_PROMPT=0
+
+ENTRYPOINT ["node", "/opt/reddragon/dist/cli.js", "gate"]

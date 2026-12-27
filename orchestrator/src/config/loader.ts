@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import YAML from "yaml";
+import { resolveAssetPath } from "../assets.js";
 import { safeGit } from "../policy/trusted-policy.js";
 import type {
   ApproversConfig,
@@ -34,25 +35,18 @@ export interface EffectiveConfigBundle {
   clampedWarnings: string[];
 }
 
-/** 从仓库预设目录读取内置 Preset YAML */
+/** 从三级资产定位器或指定目录读取内置 Preset YAML（不依赖 process.cwd()） */
 export function loadPreset(
   presetName: PresetName,
   presetsDir?: string
 ): PresetConfig {
-  const candidates = [
-    presetsDir ? resolve(presetsDir, `${presetName}.yaml`) : undefined,
-    process.env.REDDRAGON_ASSETS_DIR
-      ? resolve(process.env.REDDRAGON_ASSETS_DIR, "presets", `${presetName}.yaml`)
-      : undefined,
-    resolve(process.cwd(), "presets", `${presetName}.yaml`),
-    resolve(process.cwd(), "..", "presets", `${presetName}.yaml`),
-  ].filter((p): p is string => Boolean(p));
-
-  const found = candidates.find((p) => existsSync(p));
-  if (!found) {
-    throw new Error(`未找到 RedDragon 预设文件 ${presetName}.yaml，已尝试: ${candidates.join(", ")}`);
+  const filePath = presetsDir
+    ? resolve(presetsDir, `${presetName}.yaml`)
+    : resolveAssetPath(`presets/${presetName}.yaml`);
+  if (!existsSync(filePath)) {
+    throw new Error(`未找到 RedDragon 预设文件: ${filePath}`);
   }
-  return YAML.parse(readFileSync(found, "utf-8")) as PresetConfig;
+  return YAML.parse(readFileSync(filePath, "utf-8")) as PresetConfig;
 }
 
 function tryReadFromGit(repoDir: string, ref: string, relPath: string): string | null {

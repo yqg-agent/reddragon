@@ -1,13 +1,24 @@
 {
-  "name": "@reddragon/orchestrator",
+  "name": "@yqg-agent/reddragon",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
-  "engines": {
-    "node": ">=22.5.0"
+  "license": "Apache-2.0",
+  "bin": {
+    "reddragon": "./dist/cli.js"
   },
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "files": [
+    "dist/",
+    "bundled-assets/",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc --noEmit",
+    "build:pkg": "tsc -p tsconfig.build.json && node ../scripts/bundle-assets.mjs",
+    "prepack": "npm run build:pkg",
     "test": "node --import tsx --test tests/*.test.ts",
     "lint:prompt": "node ../harness/prompt-audit/lint-agents.mjs ../AGENTS.md ../REVIEW.md"
   },

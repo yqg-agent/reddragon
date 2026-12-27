@@ -1,0 +1,314 @@
+#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { resolveAssetPath } from "./assets.js";
+import { loadEffectiveConfigBundle } from "./config/loader.js";
+import { detectRepoToolchains } from "./detector/toolchain-detector.js";
+import { executeSoloL2Confirm, GATE_EXIT_CODES, writeGithubStepSummary } from "./hitl/github-pr-provider.js";
+import { safeGit } from "./policy/trusted-policy.js";
+import { buildCiDualReviewFromEnv, runCiGate } from "./entries/ci-entry.js";
+
+/** 解析 Node 版本元组 [major, minor, patch] */
+export function parseNodeVersion(versionStr = process.versions.node): [number, number, number] {
+  const parts = versionStr.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+}
+
+/** 基础运行版本校验（init / doctor / gate 无状态模式需要 Node >= 20.11.0） */
+export function checkMinimumNodeVersion(versionStr = process.versions.node): { ok: boolean; message?: string } {
+  const [major, minor] = parseNodeVersion(versionStr);
+  if (major > 20 || (major === 20 && minor >= 11)) return { ok: true };
+  return {
+    ok: false,
+    message: `RedDragon 要求 Node.js >= 20.11.0，当前版本为 v${versionStr}，请升级至 Node 22 LTS。`,
+  };
+}
+
+/** SQLite 持久态命令守卫（dispatch / callback-server / release 需 Node >= 22.5.0） */
+export function checkSqliteRuntime(versionStr = process.versions.node): { ok: boolean; message?: string } {
+  const [major, minor] = parseNodeVersion(versionStr);
+  if (major > 22 || (major === 22 && minor >= 5)) return { ok: true };
+  return {
+    ok: false,
+    message: `该命令依赖 Node.js >= 22.5.0 内置的 node:sqlite，当前版本为 v${versionStr}，请升级至 Node 22 LTS 或使用 Docker 镜像运行。`,
+  };
+}
+
+function parseFlag(argv: string[], name: string): string | undefined {
+  const idx = argv.indexOf(name);
+  if (idx === -1) return undefined;
+  return argv[idx + 1];
+}
+
+function printHelp(): void {
+  console.log(`RedDragon v0.1.0 — 面向中文研发团队的 Agent 无关研发治理与验证控制面
+
+用法：
+  reddragon <command> [options]
+
+命令：
+  init        探测技术栈并生成 .reddragon/config.yaml、approvers.yaml、策略模板与 20 行接入工作流
+  doctor      检查 Git、Node、Docker、Gitleaks、Semgrep 及关键资产完整性
+  gate        执行可信门禁（支持无状态 github-pr 模式与 6 档标准退出码 0/10/11/12/13/40）
+  confirm-l2  mode: solo 方案 B 下手动确认 L2 并写入不可变 reddragon/l2-approval 凭证
+  dispatch    拉起隔离沙箱执行单个任务（需 Node.js >= 22.5.0 内置 node:sqlite）
+`);
+}
+
+function cmdInit(argv: string[]): void {
+  const targetDir = resolve(parseFlag(argv, "--dir") ?? process.cwd());
+  const preset = parseFlag(argv, "--preset") ?? "public-cloud";
+  const force = argv.includes("--force");
+  const toolchains = detectRepoToolchains(targetDir, { trustedRef: "HEAD" });
+  const detected = toolchains[0]?.stack ?? "custom";
+
+  const copyTemplate = (assetRel: string, destRel: string, executable = false) => {
+    const dest = resolve(targetDir, destRel);
+    if (existsSync(dest) && !force) {
+      console.log(`[init] 跳过已存在文件: ${destRel}（使用 --force 覆盖）`);
+      return;
+    }
+    mkdirSync(resolve(dest, ".."), { recursive: true });
+    copyFileSync(resolveAssetPath(assetRel), dest);
+    if (executable) chmodSync(dest, 0o755);
+    console.log(`[init] 已生成: ${destRel}`);
+  };
+
+  const writeIfAbsent = (destRel: string, content: string) => {
+    const dest = resolve(targetDir, destRel);
+    if (existsSync(dest) && !force) {
+      console.log(`[init] 跳过已存在文件: ${destRel}`);
+      return;
+    }
+    mkdirSync(resolve(dest, ".."), { recursive: true });
+    writeFileSync(dest, content, "utf-8");
+    console.log(`[init] 已生成: ${destRel}`);
+  };
+
+  copyTemplate("policies/risk-policy.yaml", "policies/risk-policy.yaml");
+  copyTemplate("policies/security-policy.yaml", "policies/security-policy.yaml");
+  copyTemplate("policies/reliability-checklist.yaml", "policies/reliability-checklist.yaml");
+  copyTemplate("policies/semgrep/baseline.yml", "policies/semgrep/baseline.yml");
+  copyTemplate("skills/verify/run.sh", "skills/verify/run.sh", true);
+  copyTemplate("AGENTS.md", "AGENTS.md");
+  copyTemplate("REVIEW.md", "REVIEW.md");
+
+  writeIfAbsent(
+    ".reddragon/config.yaml",
+    `schema_version: "1.0"\npreset: "${preset}"\n\nhitl:\n  provider: "github-pr"\n  approvers_file: ".reddragon/approvers.yaml"\n\n# 探测到的主技术栈: ${detected}\nmodels:\n  coding: ""\n  bug_scanner: ""\n  voter: ""\n  security_reviewer: ""\n`
+  );
+  writeIfAbsent(
+    ".reddragon/approvers.yaml",
+    `schema_version: "1.0"\nmode: "team"\nroles:\n  module_owner: []\n  security_or_arch_lead: []\nsolo_policy:\n  maintainer: ""\n  allow_l2_single_human_confirm: false\n`
+  );
+  writeIfAbsent(
+    ".github/workflows/reddragon-gate.yml",
+    `name: RedDragon Gate\n\non:\n  pull_request:\n    types: [opened, synchronize, reopened]\n  workflow_dispatch:\n    inputs:\n      action:\n        type: choice\n        options: [confirm-l2]\n        default: confirm-l2\n      pr_number:\n        required: true\n        type: string\n      head_sha:\n        required: true\n        type: string\n      reason:\n        required: true\n        type: string\n\npermissions: {}\n\njobs:\n  gate:\n    if: github.event_name == 'pull_request'\n    uses: yqg-agent/reddragon/.github/workflows/reusable-gate.yml@main # 生产环境请替换为 40 位完整 Commit SHA\n    with:\n      preset: ${preset}\n    secrets:\n      LLM_API_KEY: \${{ secrets.REDDRAGON_LLM_API_KEY }}\n      STATE_HMAC_KEY: \${{ secrets.REDDRAGON_STATE_HMAC_KEY }}\n`
+  );
+  console.log(`[init] 初始化完成（主技术栈探测为 ${detected}，预设 ${preset}）。请按需编辑 .reddragon/config.yaml 与 approvers.yaml。`);
+}
+
+function checkBin(cmd: string, args: string[] = ["--version"]): string | null {
+  try {
+    return execFileSync(cmd, args, { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim().split("\n")[0] ?? "ok";
+  } catch {
+    return null;
+  }
+}
+
+function cmdDoctor(): void {
+  const checks = [
+    { name: "node", val: `v${process.versions.node}`, required: true },
+    { name: "node:sqlite (>=22.5)", val: checkSqliteRuntime().ok ? "可用" : "不可用（仅影响 dispatch/release）", required: false },
+    { name: "git", val: checkBin("git"), required: true },
+    { name: "docker", val: checkBin("docker"), required: false },
+    { name: "gitleaks", val: checkBin("gitleaks", ["version"]), required: false },
+    { name: "semgrep", val: checkBin("semgrep"), required: false },
+  ];
+  let failed = false;
+  console.log("=== RedDragon 环境自检 (doctor) ===");
+  for (const c of checks) {
+    const ok = Boolean(c.val);
+    console.log(`  [${ok ? "OK" : c.required ? "FAIL" : "WARN"}] ${c.name}: ${c.val ?? "未安装"}`);
+    if (!ok && c.required) failed = true;
+  }
+  try {
+    const semgrepRule = resolveAssetPath("policies/semgrep/baseline.yml");
+    console.log(`  [OK] 离线 Semgrep 基线规则: ${semgrepRule}`);
+  } catch (err) {
+    console.log(`  [FAIL] 离线 Semgrep 基线规则: ${err instanceof Error ? err.message : String(err)}`);
+    failed = true;
+  }
+  if (failed) process.exit(1);
+}
+
+async function cmdGate(argv: string[]): Promise<void> {
+  const prRepoDir = parseFlag(argv, "--pr-repo-dir");
+  const trustedRepoDir = parseFlag(argv, "--trusted-repo-dir");
+  const baseSha = parseFlag(argv, "--base-sha");
+  const headSha = parseFlag(argv, "--head-sha");
+  if (!prRepoDir || !trustedRepoDir || !baseSha || !headSha) {
+    console.error("缺少必填参数：--pr-repo-dir / --trusted-repo-dir / --base-sha / --head-sha");
+    process.exit(2);
+  }
+  const trustedRef = parseFlag(argv, "--trusted-ref") ?? "HEAD";
+  const bundle = loadEffectiveConfigBundle({ repoDir: trustedRepoDir, trustedRef });
+  const dualReview =
+    parseFlag(argv, "--skip-ai-review") === "true"
+      ? undefined
+      : buildCiDualReviewFromEnv(bundle.securityPolicy);
+
+  const result = await runCiGate({
+    prRepoDir,
+    trustedRepoDir,
+    trustedRef,
+    baseSha,
+    headSha,
+    trustedAuthor: parseFlag(argv, "--trusted-author") === "true",
+    gitleaksReportPath: parseFlag(argv, "--gitleaks-report"),
+    semgrepReportPath: parseFlag(argv, "--semgrep-report"),
+    dualReview,
+  });
+
+  writeGithubStepSummary(result.summaryMarkdown);
+  console.log(result.summaryMarkdown);
+  if (!result.passed) process.exit(result.exitCode);
+}
+
+async function cmdConfirmL2(argv: string[]): Promise<void> {
+  const repo = process.env.GITHUB_REPOSITORY ?? parseFlag(argv, "--repo");
+  const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+  const actor = process.env.GITHUB_ACTOR ?? parseFlag(argv, "--actor");
+  const prNumber = Number(parseFlag(argv, "--pr-number"));
+  const headSha = parseFlag(argv, "--head-sha") ?? "";
+  const reason = parseFlag(argv, "--reason") ?? "";
+  const trustedRepoDir = parseFlag(argv, "--trusted-repo-dir") ?? process.cwd();
+  const trustedRef = parseFlag(argv, "--trusted-ref") ?? "HEAD";
+  const failedRunIdRaw = parseFlag(argv, "--failed-gate-run-id");
+
+  if (!repo || !token || !actor || !Number.isFinite(prNumber)) {
+    console.error("缺少必填环境或参数：GITHUB_REPOSITORY / GH_TOKEN / GITHUB_ACTOR / --pr-number");
+    process.exit(2);
+  }
+  const bundle = loadEffectiveConfigBundle({ repoDir: trustedRepoDir, trustedRef });
+  const res = await executeSoloL2Confirm({
+    ctx: { repo, token },
+    actor,
+    prNumber,
+    headSha,
+    reason,
+    approvers: bundle.approvers,
+    failedGateRunId: failedRunIdRaw ? Number(failedRunIdRaw) : undefined,
+  });
+  console.log(res.message);
+  if (!res.ok) process.exit(1);
+}
+
+async function cmdDispatch(argv: string[]): Promise<void> {
+  const guard = checkSqliteRuntime();
+  if (!guard.ok) {
+    console.error(`[reddragon:dispatch] ${guard.message}`);
+    process.exit(2);
+  }
+  // 懒加载含 node:sqlite 的模块，确保 Node 20.11~22.4 运行 init/doctor/gate 不崩溃
+  const { runDispatch, prepareIsolatedSandboxClone } = await import("./entries/dispatch.js");
+  const sourceRepoDir = parseFlag(argv, "--repo-dir") ?? process.cwd();
+  const taskId = parseFlag(argv, "--task-id") ?? `RD-LOCAL-${Date.now()}`;
+  const objective = parseFlag(argv, "--objective") ?? "本地验证任务";
+  const baseBranch = parseFlag(argv, "--base-branch") ?? "main";
+  const dryRun = argv.includes("--dry-run");
+  const alreadyIsolated = argv.includes("--isolated");
+  const workBranch = `agent/${taskId.toLowerCase()}`;
+
+  const repoDir =
+    dryRun || alreadyIsolated
+      ? sourceRepoDir
+      : prepareIsolatedSandboxClone({
+          sourceRepoDir,
+          cloneDir: resolve(sourceRepoDir, ".reddragon-local", "sandboxes", taskId),
+          baseBranch,
+          workBranch,
+        });
+  const trustedRef = parseFlag(argv, "--trusted-ref") ?? (dryRun || alreadyIsolated ? "origin/main" : baseBranch);
+  const baseSha = safeGit(repoDir, ["rev-parse", "HEAD"]).trim();
+  const bundle = loadEffectiveConfigBundle({ repoDir, trustedRef });
+
+  const codingModel = process.env.REDDRAGON_CODING_MODEL ?? bundle.config.models?.coding ?? "";
+  const securityModel = process.env.REDDRAGON_SECURITY_MODEL ?? bundle.config.models?.security_reviewer ?? "";
+  const outcome = await runDispatch({
+    repoDir,
+    trustedRef,
+    dbPath: parseFlag(argv, "--db-path") ?? resolve(sourceRepoDir, ".reddragon-local", "state.db"),
+    archiveRootDir: parseFlag(argv, "--archive-dir") ?? resolve(sourceRepoDir, ".reddragon-local", "artifacts"),
+    adapterName: parseFlag(argv, "--adapter") ?? "claude-code",
+    dockerNetwork: parseFlag(argv, "--network") ?? bundle.config.sandbox?.network,
+    dryRun,
+    models: {
+      defaultCodingModelId: codingModel,
+      bugScannerModelId: process.env.REDDRAGON_BUG_MODEL ?? bundle.config.models?.bug_scanner ?? codingModel,
+      voterModelId: process.env.REDDRAGON_VOTER_MODEL ?? bundle.config.models?.voter ?? codingModel,
+      securityReviewerModelId: securityModel,
+    },
+    task: {
+      schema_version: "2.0",
+      task_id: taskId,
+      run_attempt: 1,
+      mode: "IMPLEMENT",
+      initiator: { user_id: process.env.USER ?? "cli-user", trusted_author: true, source: "cli", source_ref: "reddragon-cli" },
+      repo: { name: parseFlag(argv, "--repo-name") ?? process.env.REDDRAGON_REPO_NAME ?? sourceRepoDir, base_branch: baseBranch, base_sha: baseSha, work_branch: workBranch },
+      estimated_risk_level: "L1",
+      objective,
+      acceptance_criteria: [],
+      feedback_context: { stage: null, previous_diff_base_sha: null, items: [], log_excerpt_path: null },
+      constraints: { allowed_paths: ["src", "doc"], forbidden_paths: [], verify_command: "/workspace/policy/skills/verify/run.sh" },
+      budgets: { max_wall_time_sec: 1800, max_turns: 40, max_cost_usd: 5.0 },
+    },
+  });
+  console.log(JSON.stringify(outcome, null, 2));
+}
+
+export async function runCli(argv: string[]): Promise<void> {
+  const minCheck = checkMinimumNodeVersion();
+  if (!minCheck.ok) {
+    console.error(`[reddragon] ${minCheck.message}`);
+    process.exit(2);
+  }
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
+    printHelp();
+    return;
+  }
+  if (cmd === "init") {
+    cmdInit(rest);
+    return;
+  }
+  if (cmd === "doctor") {
+    cmdDoctor();
+    return;
+  }
+  if (cmd === "gate") {
+    await cmdGate(rest);
+    return;
+  }
+  if (cmd === "confirm-l2") {
+    await cmdConfirmL2(rest);
+    return;
+  }
+  if (cmd === "dispatch") {
+    await cmdDispatch(rest);
+    return;
+  }
+  console.error(`未知命令: ${cmd}。请运行 reddragon --help 查看可用命令。`);
+  process.exit(2);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  runCli(process.argv.slice(2)).catch((err) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    writeGithubStepSummary(`### RedDragon 执行异常：[INFRA_ERROR]\n\n- ${msg}`);
+    console.error("[reddragon] 执行失败:", msg);
+    process.exit(GATE_EXIT_CODES.INFRA_ERROR);
+  });
+}

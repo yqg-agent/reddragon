@@ -9,6 +9,9 @@ Thumbs.db
 # Node.js / TypeScript 构建与依赖
 node_modules/
 dist/
+bundled-assets/
+orchestrator/README.md
+orchestrator/LICENSE
 coverage/
 *.tsbuildinfo
 
