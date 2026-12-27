@@ -1,4 +1,5 @@
 import type { ReliabilityRule } from "../reviewers/dual-review.js";
+import { redactSecrets } from "../runner/redact.js";
 import type { SqliteStateStore } from "../store/sqlite-store.js";
 import type { HumanNotifier, RiskLevel } from "../types.js";
 
@@ -101,24 +102,31 @@ export class ArtifactReleaseController {
       status: "RUNNING",
     });
 
-    await this.opts.driver.deploy({
-      releaseId: input.releaseId,
-      env: "staging",
-      artifactDigest: input.artifactDigest,
-    });
-
-    const observeMin = input.stagingObserveMinutes ?? defaultStagingMinutes(input.riskLevel);
-    const pollMs = input.pollIntervalMs ?? 30_000;
-    const breach = await this.observeWithSustainedWindow(
-      input.releaseId,
-      "staging",
-      observeMin,
-      pollMs
-    );
+    let breach: string | null = null;
+    try {
+      await this.opts.driver.deploy({
+        releaseId: input.releaseId,
+        env: "staging",
+        artifactDigest: input.artifactDigest,
+      });
+      const observeMin = input.stagingObserveMinutes ?? defaultStagingMinutes(input.riskLevel);
+      const pollMs = input.pollIntervalMs ?? 30_000;
+      breach = await this.observeWithSustainedWindow(
+        input.releaseId,
+        "staging",
+        observeMin,
+        pollMs
+      );
+    } catch (err) {
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+      return await this.handleRollback(input, "staging", `Staging 部署或探活异常: ${msg}`);
+    }
 
     if (breach) {
       return await this.handleRollback(input, "staging", breach);
     }
+
+    const observeMin = input.stagingObserveMinutes ?? defaultStagingMinutes(input.riskLevel);
 
     // Staging 探活全绿 -> 持久化挂起并推送飞书生产放行确认卡片
     this.opts.store.upsertRelease({
@@ -180,20 +188,25 @@ export class ArtifactReleaseController {
       status: "RUNNING",
     });
 
-    await this.opts.driver.deploy({
-      releaseId: input.releaseId,
-      env: "production",
-      artifactDigest: input.artifactDigest,
-    });
-
-    const observeMin = input.prodObserveMinutes ?? 5;
-    const pollMs = input.pollIntervalMs ?? 30_000;
-    const breach = await this.observeWithSustainedWindow(
-      input.releaseId,
-      "production",
-      observeMin,
-      pollMs
-    );
+    let breach: string | null = null;
+    try {
+      await this.opts.driver.deploy({
+        releaseId: input.releaseId,
+        env: "production",
+        artifactDigest: input.artifactDigest,
+      });
+      const observeMin = input.prodObserveMinutes ?? 5;
+      const pollMs = input.pollIntervalMs ?? 30_000;
+      breach = await this.observeWithSustainedWindow(
+        input.releaseId,
+        "production",
+        observeMin,
+        pollMs
+      );
+    } catch (err) {
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+      return await this.handleRollback(input, "production", `生产部署或探活异常: ${msg}`);
+    }
 
     if (breach) {
       return await this.handleRollback(input, "production", breach);
@@ -264,13 +277,18 @@ export class ArtifactReleaseController {
     env: ReleaseEnv,
     reason: string
   ): Promise<ReleaseOutcome> {
+    let rollbackError: string | null = null;
     if (input.previousStableDigest) {
-      await this.opts.driver.rollback({
-        releaseId: input.releaseId,
-        env,
-        targetDigest: input.previousStableDigest,
-        reason,
-      });
+      try {
+        await this.opts.driver.rollback({
+          releaseId: input.releaseId,
+          env,
+          targetDigest: input.previousStableDigest,
+          reason,
+        });
+      } catch (err) {
+        rollbackError = redactSecrets(err instanceof Error ? err.message : String(err));
+      }
     }
 
     this.opts.store.upsertRelease({
@@ -309,6 +327,7 @@ export class ArtifactReleaseController {
       env,
       reason,
       hasRollbackAnchor: Boolean(input.previousStableDigest),
+      ...(rollbackError ? { rollbackError } : {}),
       evalCaseDraft,
     });
 
@@ -317,10 +336,13 @@ export class ArtifactReleaseController {
       riskLevel: input.riskLevel,
       trigger: "CANARY_ROLLBACK_TRIGGERED",
       headSha: input.headSha,
-      summary: `发布 ${input.releaseId} 在 ${env} 触发自动回滚。`,
+      summary: rollbackError
+        ? `发布 ${input.releaseId} 在 ${env} 失败且自动回滚异常，需立即人工介入！`
+        : `发布 ${input.releaseId} 在 ${env} 触发自动回滚。`,
       details: [
         `回滚原因: ${reason}`,
         `回滚目标: ${input.previousStableDigest ?? "无旧制品，请立即处理自动生成的 git revert PR"}`,
+        ...(rollbackError ? [`回滚执行失败: ${rollbackError}`] : []),
         `已生成待确认 Eval 案例草案: ${evalCaseDraft.id}`,
       ],
     });

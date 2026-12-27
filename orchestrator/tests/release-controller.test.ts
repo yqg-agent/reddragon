@@ -139,4 +139,83 @@ describe("ArtifactReleaseController 持续探活、恢复与回滚测试", () =>
     assert.equal(res.evalCaseDraft?.status, "pending_human_label");
     assert.equal(res.suggestedChecklistRule?.status, "observe");
   });
+
+  it("Staging 或生产部署抛错时不得卡死 RUNNING，应脱敏触发回滚告警", async () => {
+    const rolledBack: string[] = [];
+    const driver: ReleaseDriver = {
+      deploy: async ({ env }) => {
+        if (env === "staging") {
+          throw new Error("deploy failed with token sk-1234567890abcdef");
+        }
+      },
+      probe: async () => ({ httpHealthy: true, smokeHealthy: true, podRestartsIn5m: 0 }),
+      rollback: async ({ targetDigest }) => {
+        rolledBack.push(targetDigest);
+      },
+    };
+
+    const ctrl = new ArtifactReleaseController({
+      driver,
+      store,
+      notifier,
+      sleepFn: async () => {},
+    });
+
+    const res = await ctrl.startRelease({
+      releaseId: "rel-deploy-err",
+      taskId: "RD-REL-1",
+      headSha: "h",
+      riskLevel: "L1",
+      artifactDigest: "sha256:bad",
+      previousStableDigest: "sha256:good",
+      changedFiles: ["src/a.ts"],
+    });
+
+    assert.equal(res.status, "ROLLED_BACK");
+    assert.equal(store.getRelease("rel-deploy-err")?.status, "ROLLED_BACK");
+    assert.deepEqual(rolledBack, ["sha256:good"]);
+    assert.ok(!res.rollbackReason?.includes("sk-123456"));
+    assert.equal(cards[0]?.trigger, "CANARY_ROLLBACK_TRIGGERED");
+
+    // 模拟生产部署失败且回滚自身也抛错：仍须离开 RUNNING 并在卡片注明回滚失败
+    store.upsertRelease({
+      release_id: "rel-prod-err",
+      task_id: "RD-REL-1",
+      risk_level: "L1",
+      driver: "artifact",
+      env: "staging",
+      artifact_digest: "sha256:bad",
+      previous_stable_digest: "sha256:good",
+      status: "AWAITING_HUMAN",
+    });
+    const badCtrl = new ArtifactReleaseController({
+      driver: {
+        deploy: async () => {
+          throw new Error("prod deploy crashed");
+        },
+        probe: async () => ({ httpHealthy: true, smokeHealthy: true, podRestartsIn5m: 0 }),
+        rollback: async () => {
+          throw new Error("rollback crashed");
+        },
+      },
+      store,
+      notifier,
+      sleepFn: async () => {},
+    });
+    const prodRes = await badCtrl.resumeRelease(
+      {
+        releaseId: "rel-prod-err",
+        taskId: "RD-REL-1",
+        headSha: "h",
+        riskLevel: "L1",
+        artifactDigest: "sha256:bad",
+        previousStableDigest: "sha256:good",
+        changedFiles: ["src/a.ts"],
+      },
+      "alice"
+    );
+    assert.equal(prodRes.status, "ROLLED_BACK");
+    assert.equal(store.getRelease("rel-prod-err")?.status, "ROLLED_BACK");
+    assert.ok(cards[1]?.summary.includes("自动回滚异常"));
+  });
 });
