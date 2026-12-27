@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { evaluateCircuitBreaker } from "../src/release/circuit-breaker.js";
+import { SqliteStateStore } from "../src/store/sqlite-store.js";
 import type { EscalationCardPayload } from "../src/types.js";
 
 describe("CircuitBreaker 自动熔断降级测试", () => {
@@ -69,5 +73,40 @@ describe("CircuitBreaker 自动熔断降级测试", () => {
     assert.ok(res.actions.includes("PAUSE_NEW_NON_URGENT"));
     assert.equal(res.allowNewAutoDispatch, false);
     assert.equal(res.nextL0AutoMergeMode, "observe");
+  });
+
+  it("熔断状态写入 SQLite 持久化并在显式 reset 前保持拦截", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rd-cb-"));
+    const dbPath = join(dir, "state.db");
+    let store = new SqliteStateStore(dbPath);
+    try {
+      await evaluateCircuitBreaker({
+        snapshot: {
+          repo: "yqg-agent/reddragon",
+          l0Releases14d: 10,
+          l0Rollbacks14d: 1,
+          consecutiveL0Reverts: 0,
+          testTamperingHits7d: 3,
+          dailySpendUsd: 5,
+          dailyBudgetUsd: 100,
+          complianceBreachCount: 0,
+        },
+        currentL0AutoMergeMode: "enforce",
+        store,
+      });
+      store.close();
+
+      store = new SqliteStateStore(dbPath);
+      const persisted = store.getCircuitBreakerState("yqg-agent/reddragon");
+      assert.ok(persisted);
+      assert.equal(persisted.allow_new_auto_dispatch, false);
+      assert.equal(persisted.l0_auto_merge_mode, "observe");
+
+      store.resetCircuitBreaker("yqg-agent/reddragon");
+      assert.equal(store.getCircuitBreakerState("yqg-agent/reddragon"), null);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

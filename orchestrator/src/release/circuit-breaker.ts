@@ -102,6 +102,14 @@ export async function evaluateCircuitBreaker(params: {
 
   const tripped = actions.length > 0;
   if (tripped) {
+    // 持久化熔断状态，确保重启后与后续任务派发均受拦截（需人工显式 reset 解除）
+    store?.upsertCircuitBreakerState({
+      repo: snapshot.repo,
+      allow_new_auto_dispatch: allowNewAutoDispatch,
+      l0_auto_merge_mode: nextL0Mode,
+      actions,
+      reasons,
+    });
     store?.appendAuditEvent(snapshot.repo, "CIRCUIT_BREAKER_TRIPPED", {
       actions,
       reasons,

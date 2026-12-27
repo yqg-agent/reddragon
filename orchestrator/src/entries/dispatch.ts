@@ -87,6 +87,50 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
         },
       };
 
+    // P1-1：启动沙箱前检查仓库级持久化熔断状态（只收紧、不放宽）
+    const breakerState = store.getCircuitBreakerState(cfg.task.repo.name);
+    if (breakerState && !breakerState.allow_new_auto_dispatch) {
+      store.appendAuditEvent(cfg.task.task_id, "DISPATCH_BLOCKED_BY_CIRCUIT_BREAKER", {
+        repo: cfg.task.repo.name,
+        actions: breakerState.actions,
+        reasons: breakerState.reasons,
+      });
+      await notifier.sendEscalationCard({
+        taskId: cfg.task.task_id,
+        riskLevel: cfg.task.estimated_risk_level,
+        trigger: "CIRCUIT_BREAKER_TRIPPED",
+        summary: `仓库 ${cfg.task.repo.name} 处于熔断拦截状态，已拒绝派发新任务 ${cfg.task.task_id}。`,
+        details: breakerState.reasons,
+      });
+      return {
+        finalState: "REJECTED",
+        headSha: cfg.task.repo.base_sha,
+        riskLevel: cfg.task.estimated_risk_level,
+        infraRetriesUsed: 0,
+        localFixRoundsUsed: 0,
+        reviewFixRoundsUsed: 0,
+        escalationTrigger: "CIRCUIT_BREAKER_TRIPPED",
+        observedViolations: [],
+      };
+    }
+
+    const modeRank: Record<"off" | "observe" | "enforce", number> = {
+      off: 0,
+      observe: 1,
+      enforce: 2,
+    };
+    const effectivePolicy =
+      breakerState &&
+      modeRank[breakerState.l0_auto_merge_mode] < modeRank[policy.gate_modes.l0_auto_merge]
+        ? {
+            ...policy,
+            gate_modes: {
+              ...policy.gate_modes,
+              l0_auto_merge: breakerState.l0_auto_merge_mode,
+            },
+          }
+        : policy;
+
     const runner: AgentSandboxRunner = cfg.runner ?? buildDefaultRunner(cfg);
 
     const llmClient: LlmReviewClient | null =
@@ -113,7 +157,7 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
       repoDir: cfg.repoDir,
       adapterName: cfg.adapterName,
       trustedRef: cfg.trustedRef,
-      policy,
+      policy: effectivePolicy,
       store,
       runner,
       notifier,

@@ -144,4 +144,78 @@ describe("dispatch 端到端闭环联调测试", () => {
       verifyStore.close();
     }
   });
+
+  it("仓库处于熔断拦截状态时，dispatch 应直接拒绝并不启动沙箱", async () => {
+    const dbPath = join(stateDir, "cb-state.db");
+    const setupStore = new SqliteStateStore(dbPath);
+    setupStore.upsertCircuitBreakerState({
+      repo: "yqg-agent/reddragon",
+      allow_new_auto_dispatch: false,
+      l0_auto_merge_mode: "observe",
+      actions: ["HALT_ALL_COMPLIANCE_P0"],
+      reasons: ["模拟 P0 合规越界"],
+    });
+    setupStore.close();
+
+    let runnerCalled = false;
+    const cards: EscalationCardPayload[] = [];
+    const outcome = await runDispatch({
+      repoDir,
+      trustedRef: "main",
+      dbPath,
+      archiveRootDir: join(stateDir, "artifacts"),
+      adapterName: "claude-code",
+      task: {
+        schema_version: "2.0",
+        task_id: "RD-CB-BLOCK",
+        run_attempt: 1,
+        mode: "IMPLEMENT",
+        initiator: {
+          user_id: "alice",
+          trusted_author: true,
+          source: "cli",
+          source_ref: "test",
+        },
+        repo: {
+          name: "yqg-agent/reddragon",
+          base_branch: "main",
+          base_sha: baseSha,
+          work_branch: "agent/cb",
+        },
+        estimated_risk_level: "L0",
+        objective: "blocked task",
+        acceptance_criteria: [],
+        feedback_context: {
+          stage: null,
+          previous_diff_base_sha: null,
+          items: [],
+          log_excerpt_path: null,
+        },
+        constraints: { allowed_paths: ["doc"], forbidden_paths: [], verify_command: "" },
+        budgets: { max_wall_time_sec: 300, max_turns: 10, max_cost_usd: 2 },
+      },
+      runner: {
+        run: async () => {
+          runnerCalled = true;
+          return { exitCode: 0, untrustedResult: null, stderr: "" };
+        },
+      },
+      notifier: {
+        sendEscalationCard: async (p) => {
+          cards.push(p);
+        },
+      },
+      models: {
+        defaultCodingModelId: "glm-5.3-flash",
+        bugScannerModelId: "glm-5.3-flash",
+        voterModelId: "glm-5.3-flash",
+        securityReviewerModelId: "qwen4-free",
+      },
+    });
+
+    assert.equal(runnerCalled, false);
+    assert.equal(outcome.finalState, "REJECTED");
+    assert.equal(outcome.escalationTrigger, "CIRCUIT_BREAKER_TRIPPED");
+    assert.equal(cards[0]?.trigger, "CIRCUIT_BREAKER_TRIPPED");
+  });
 });

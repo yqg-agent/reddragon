@@ -110,6 +110,15 @@ export class SqliteStateStore {
         received_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS circuit_breakers (
+        repo TEXT PRIMARY KEY,
+        allow_new_auto_dispatch INTEGER NOT NULL,
+        l0_auto_merge_mode TEXT NOT NULL,
+        actions_json TEXT NOT NULL,
+        reasons_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS audit_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         task_id TEXT NOT NULL,
@@ -378,6 +387,65 @@ export class SqliteStateStore {
         record.status,
         new Date().toISOString()
       );
+  }
+
+  /** 保存或更新仓库级熔断器持久化状态（需人工显式 reset 才能恢复放行） */
+  upsertCircuitBreakerState(state: {
+    repo: string;
+    allow_new_auto_dispatch: boolean;
+    l0_auto_merge_mode: "off" | "observe" | "enforce";
+    actions: string[];
+    reasons: string[];
+  }): void {
+    this.db
+      .prepare(`
+        INSERT INTO circuit_breakers (
+          repo, allow_new_auto_dispatch, l0_auto_merge_mode,
+          actions_json, reasons_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(repo) DO UPDATE SET
+          allow_new_auto_dispatch = excluded.allow_new_auto_dispatch,
+          l0_auto_merge_mode = excluded.l0_auto_merge_mode,
+          actions_json = excluded.actions_json,
+          reasons_json = excluded.reasons_json,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        state.repo,
+        state.allow_new_auto_dispatch ? 1 : 0,
+        state.l0_auto_merge_mode,
+        JSON.stringify(state.actions),
+        JSON.stringify(state.reasons),
+        new Date().toISOString()
+      );
+  }
+
+  /** 读取仓库当前持久化的熔断状态 */
+  getCircuitBreakerState(repo: string): {
+    repo: string;
+    allow_new_auto_dispatch: boolean;
+    l0_auto_merge_mode: "off" | "observe" | "enforce";
+    actions: string[];
+    reasons: string[];
+    updated_at: string;
+  } | null {
+    const row = this.db
+      .prepare("SELECT * FROM circuit_breakers WHERE repo = ?")
+      .get(repo) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      repo: String(row.repo),
+      allow_new_auto_dispatch: Number(row.allow_new_auto_dispatch) === 1,
+      l0_auto_merge_mode: String(row.l0_auto_merge_mode) as "off" | "observe" | "enforce",
+      actions: JSON.parse(String(row.actions_json)) as string[],
+      reasons: JSON.parse(String(row.reasons_json)) as string[],
+      updated_at: String(row.updated_at),
+    };
+  }
+
+  /** 人工完成根因复盘与验证后显式解除熔断 */
+  resetCircuitBreaker(repo: string): void {
+    this.db.prepare("DELETE FROM circuit_breakers WHERE repo = ?").run(repo);
   }
 
   /** 飞书回调事件防重放去重：首次返回 true，重复返回 false */
