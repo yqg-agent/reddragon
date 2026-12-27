@@ -1,77 +1,73 @@
 # RedDragon
 
-面向 `yqg-agent/reddragon` 的 **Agent 无关全自动研发编排系统**：把安全边界与质量门禁下沉到环境、宿主机与受保护 CI 中，复用 GitHub Actions 与现有工程工具链，支持自适应技术栈、多端点白名单模型（含异构安全评审）与飞书交互审批。
+面向中文研发团队的 **Agent 无关全自动研发治理与验证控制面**（Agent-Agnostic Governance & Verification Control Plane）：不取代 Claude Code、Codex CLI、OpenCode、Gemini CLI 等编码执行器，而是把安全边界、防作弊检查、异构安全审查与分级人工门禁下沉到环境、宿主机与受保护 CI 中。
 
-> 核心原则：**策略归主干、执行归沙箱、编排归状态机、放行归确定性门禁。**
+> English overview: [README.en.md](./README.en.md) · 核心原则：**策略归主干、执行归沙箱、编排归状态机、放行归确定性门禁。**
+
+## 5 分钟零基础设施接入
+
+默认 `public-cloud` 预设不需要部署 Squid 代理、公网回调服务器或飞书自建应用：
+
+```bash
+# 1. 初始化任意业务仓库（自动探测技术栈并生成 .reddragon/、policies/、20 行接入工作流）
+npx @yqg-agent/reddragon init --preset public-cloud
+
+# 2. 环境自检（Git / Node / Docker / Gitleaks / Semgrep / 离线基线规则完整性）
+npx @yqg-agent/reddragon doctor
+```
+
+* 业务仓接入工作流仅调用受控 `.github/workflows/reusable-gate.yml`（三区物理隔离：不可变门禁镜像 `:ro` 挂主干策略与 PR 数据，严禁在持有 `LLM_API_KEY` 的 Job 内执行目标仓任何构建/测试脚本）。
+* 默认启用零设施 `github-pr` 审批协议（`mode: team` 双人双角色或 `mode: solo` 双方案），遇到 Fork PR / Dependabot / 只读 Token HTTP 403 自动降级至 `GITHUB_STEP_SUMMARY`。
+* 企业内网可一键切换 `airgapped-enterprise` 预设（Self-Hosted Runner + Squid 白名单出网 + 逐模型 ID 锁死 + 飞书双向卡片 + 制品探活回滚）；本机个人开发可选 `local-solo`（仅放行回环推理服务）。
 
 ## 目录导航
 
 * `doc/design/REDDRAGON_DESIGN.md` — 总体架构设计（5 层解耦、信任边界、持久化状态机与路线图）
 * `doc/specs/` — 六份工程契约规范：`HARNESS_SPEC`、`RISK_POLICY`、`SECURITY_GATE`、`ESCALATION_PROTOCOL`、`RELEASE_PLAYBOOK`、`METRICS_GUARDRAILS`
+* `doc/references/` — 4 篇参考资料的原文外链与原创中文要点提炼
+* `presets/` — 三套环境预设基线（`public-cloud.yaml`、`local-solo.yaml`、`airgapped-enterprise.yaml`）
 * `policies/` — 机器可读策略配置（`risk-policy.yaml`、`security-policy.yaml`、`reliability-checklist.yaml`、`semgrep/baseline.yml` 离线规则集）
-* `harness/` — 零凭据沙箱镜像（`sandbox/`）、多 Agent 适配器（`adapters/`）、中英文指令静态检查（`prompt-audit/`）
-* `skills/verify/run.sh` — 受保护端到端自检脚本（`prompt-audit` + 类型检查 + 全量单测/红队测试）
-* `orchestrator/` — TypeScript（Node.js 22+）编排器，内置 `node:sqlite`（WAL）持久化、无第三方漏洞依赖
-* `evals/` — 评审器历史事故 Eval 基准集目录（`tuning/`、`holdout/`、`pending/`）
-* `.github/workflows/` — 双工作区隔离门禁与定时指令审计流水线（`actions/checkout` 已固定完整 Commit SHA）
-* `scripts/pilot-run.sh` — 本地安全试跑脚本（独立克隆隔离 `.git`，不修改 `main`、不自动 push）
-
-## 本地快速试跑
-
-前提：本机已启动 Docker Desktop，且本地 oMLX（默认 `http://127.0.0.1:8008`）在线。
-
-```bash
-# 1. 构建沙箱镜像（直连 Docker Hub 慢时可指定境内镜像源）
-docker build --build-arg NODE_BASE_IMAGE=docker.m.daocloud.io/library/node:22-slim \
-  -f harness/sandbox/Dockerfile.base -t rd-sandbox-base:latest .
-docker build -f harness/sandbox/Dockerfile.node -t rd-sandbox-node:latest .
-
-# 2. 配置环境变量（.env 已被 .gitignore 忽略，严禁提交真实密钥）
-cp .env.example .env
-# 编辑 .env，填入 ZHIPU_API_KEY 与 OMLX_API_KEY
-
-# 3. 运行本地端到端试跑（默认配对：glm-5.3-flash 编码/评审 + qwen4-free 异构安全评审）
-./scripts/pilot-run.sh
-```
+* `harness/` — 沙箱镜像（含不可变门禁镜像 `Dockerfile.gate`）、多 Agent 适配器（`adapters/`）、中英文指令静态检查（`prompt-audit/`）
+* `skills/verify/run.sh` — 受保护端到端自检脚本（`prompt-audit` + 类型检查 + 全量 `node:test`）
+* `orchestrator/` — TypeScript 编排器与 `@yqg-agent/reddragon` CLI（`init | doctor | gate | confirm-l2 | dispatch`；无状态命令需 Node `>= 20.11.0`，持久态命令懒加载内置 `node:sqlite` 需 `>= 22.5.0`；`npm audit` 0 漏洞）
+* `evals/` — 公开脱敏/合成基准评测集（`tuning/` 8 个、`holdout/` 6 个、`pending/`）
+* `.github/workflows/` — 双工作区门禁、`reusable-gate.yml` 三区隔离可复用工作流与定时指令审计流水线（`actions/checkout` 已固定完整 Commit SHA）
+* `scripts/` — 本地安全试跑（`pilot-run.sh`）与白名单资产打包脚本（`bundle-assets.mjs`）
 
 ## 常用验证命令
 
 ```bash
-# 端到端自检（指令静态检查 + TypeScript 严格检查 + 全量 54 条单元/红队测试）
+# 端到端自检（指令静态检查 + TypeScript 严格检查 + 全量 69 条单元/红队测试）
 ./skills/verify/run.sh
 
-# 仅编排器检查
-cd orchestrator && npm run build && npm test && npm audit
+# 编排器构建、打包与安全审计
+cd orchestrator && npm run build && npm run build:pkg && npm pack --dry-run && npm test && npm audit
+
+# 构建不可变门禁镜像（直连 Docker Hub 慢时可传 --build-arg NODE_BASE_IMAGE=...）
+docker build -f harness/sandbox/Dockerfile.gate -t reddragon-gate:local .
 
 # 无真实容器/密钥的干跑检查
 cd orchestrator && npx tsx src/entries/dispatch.ts --repo-dir "$(cd .. && pwd)" --trusted-ref main --dry-run
 ```
 
-## 当前进度
+## 当前进度（`v0.1.0` 代码就绪）
 
-* [x] 总体设计与 6 份工程规范（`doc/design/`、`doc/specs/`）
-* [x] Phase 0 策略地基：`AGENTS.md`、`REVIEW.md`、`CODEOWNERS`（`@Yqghlx @yqg-agent`）、`policies/*.yaml`、`lint-agents.mjs`
-* [x] 编排器核心：`SqliteStateStore`（路径锁/防重放/审计流水）、`ToolchainDetector`、`TrustedPolicy`、`DualReviewEngine`、`CompliantGatewayReviewClient`（多端点路由 + ZDR + 异构厂商校验）、`DockerSandboxRunner`、`FeishuAppNotifier` & 回调 HTTP 服务、`ci-entry`、`ArtifactReleaseController`、`CircuitBreaker`、`test-report-parser`、`eval-runner`
-* [x] 沙箱镜像与适配器：`rd-sandbox-base` / `rd-sandbox-node`（预装 `claude 2.1.358`）、`claude-code` / `codex` / `opencode` / `gemini-cli` 适配器与 `squid-egress-proxy.conf`
-* [x] GitHub Actions 双工作区隔离流水线（`actions/checkout` 已固定完整 Commit SHA）
-* [x] 本地真实沙箱端到端试跑通过：`L0`（`glm-5.3-flash`）与 `L1`（`glm-5.3-flash` + 本地 oMLX `qwen4-free` 异构安全评审）均跑通并安全挂起至 `HUMAN_GATE`
-* [x] 安全与运行时 P0 修复完成并固化回归测试（`p0-security-regression` / `p0-runtime-regression`）：
-  * 增量复审防绕过（Track B 始终审全量 Diff + `verifyPreviousBlockers` 回归核验）
-  * 飞书异常升级卡片禁用 `APPROVE` 按钮、回调强校验可审批态、L2 角色隔离覆盖检查
-  * Squid `CONNECT SSL_ports` 隧道放行与 CI Gitleaks/Semgrep 离线规则 Fail-Closed
-  * 沙箱导出 `skills/verify/run.sh`（`0o755`）且缺失时 Fail-Closed、`mawk` 兼容的 NUL 暂存解析及子目录 `.env` 过滤
-  * 产物归档拦截符号链接越权并对文本日志脱敏
-  * 生产发布卡片透传 `headSha` 并强校验 `AWAITING_HUMAN` 防重入
-  * `ci-entry` 报告缺失/为空 Fail-Closed 并支持按环境变量自动接线双轨 AI 评审
-* [x] 运行时 P1 闭环修复完成：
-  * `circuit_breakers` 持久化并在 `dispatch` 入口强制拦截派发、单向收紧 `l0_auto_merge`
-  * 发布控制器 `deploy` / `rollback` 异常兜底与脱敏告警，避免卡死 `RUNNING`
-  * `DockerSandboxRunner` 动态追加网关主机到 `NO_PROXY`、仅 Go 栈放开 `/tmp` 可执行
-  * `dispatch` 默认使用独立克隆隔离工作区并支持透传权威账本回调；`pilot-run.sh` 预装克隆目录依赖并传递 `--isolated`
+* [x] **PR-01**：运行时前置阻塞项收口（`HUMAN_GATE`/`MERGE_QUEUE` 持锁 + `expires_at` TTL、真实费用硬熔断 `BUDGET_EXCEEDED`、空 Diff 拦截、`safeGit` `core.quotepath=false` 与配置隔离、工作流 Fork 隔离与 `sender` 权限校验）
+* [x] **PR-02**：正交 5 层配置体系、3 套 Preset、单调不可降级合并算子、`Policy Diff Guard`、`model_policy_mode`（`strict_id` / `endpoint_and_prefix` / `loopback_only`）、去个人/私网硬编码与适配器映射下沉
+* [x] **PR-03**：`HitlProvider` 统一接口 + 零设施 `github-pr` 默认实现（6 档退出码 `0/10/11/12/13/40`、Check Run 前缀、Step Summary 兜底、403 自动降级、大 Diff 阻断、真实 REST API 跨轮次防死循环、`mode: solo` 双方案）
+* [x] **PR-04**：统一 CLI 入口（`src/cli.ts`）、三级确定性资产定位器（`src/assets.ts`）、`node:sqlite` 懒加载版本守卫、`bundle-assets.mjs` 与 `Dockerfile.gate`
+* [x] **PR-05**：三区隔离可复用工作流 `.github/workflows/reusable-gate.yml`（强制校验 `@sha256:` 不可变摘要、UID 对齐、只读硬隔离、环境变量防注入）
+* [x] **PR-06**：开源合规清场（`LICENSE` Apache-2.0、`SECURITY.md`、`CONTRIBUTING.md`、`README.en.md`、参考文章外链化、移除原 1.55MB 二进制 PDF、灌入 14 个 `evals/` 公开基准样本）
 
-## 后续待办
+## `v0.1.0` 正式发版与外部接入待办
 
-* [ ] 使用仓库所有者 `@yqg-agent` 开启 `main` Branch Protection（PR 1 人审批、新提交作废旧审批、CODEOWNERS、会话解决、禁强推/删分支）
-* [ ] 选定首个真实业务仓库并接入 `Self-Hosted Runner`（预装 `gitleaks`/`semgrep`）与 Squid 正向出网代理（`sandbox-isolated`，部署前执行 `squid -k parse` 校验）
-* [ ] 按需接入飞书自建应用交互回调（`FeishuCallbackHandler` + `open_id ↔ GitHub login` 映射）
-* [ ] 积累历史 PR / Revert 案例填入 `evals/`，评估达标后再逐步将门禁从 `observe` 切至 `enforce`
+* [ ] 使用仓库所有者 `@yqg-agent` 为 `main` 开启 Branch Protection
+* [ ] 在 CI/本机推送 `Dockerfile.gate` 至 `ghcr.io/yqg-agent/reddragon-gate` 并锁定 `@sha256:<digest>`
+* [ ] 发布 `@yqg-agent/reddragon@0.1.0`（建议先发 `0.1.0-rc.1` 在干净测试仓验证同仓 / Fork / Dependabot / Solo 4 个场景）
+* [ ] 在独立公开 Demo 仓录制 60 秒拦截-自愈-异构评审-审批闭环 GIF 并嵌入本 README
+
+## 协议与安全
+
+* 许可证：[Apache License 2.0](./LICENSE)
+* 贡献规范：[CONTRIBUTING.md](./CONTRIBUTING.md)
+* 漏洞披露与威胁模型：[SECURITY.md](./SECURITY.md)
