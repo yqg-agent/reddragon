@@ -50,10 +50,17 @@ git clone --no-hardlinks --branch "$BASE_BRANCH" "$REPO_ROOT" "$WORKTREE_DIR" >/
 git -C "$WORKTREE_DIR" remote remove origin
 git -C "$WORKTREE_DIR" checkout -B "$WORK_BRANCH" >/dev/null
 
-# P0-1：skills/verify/run.sh 现已在容器内 Fail-Closed 执行，预先在隔离克隆中准备 orchestrator 依赖
+# P0-1：skills/verify/run.sh 现已在容器内 Fail-Closed 执行；
+# 必须在目标 Linux 沙箱镜像内执行 npm ci，避免 macOS 宿主机装入 @esbuild/darwin-* 导致容器内 tsx 失败
 if [[ -f "${WORKTREE_DIR}/orchestrator/package-lock.json" ]]; then
-  echo "[pilot] 正在为隔离克隆准备 orchestrator/node_modules..."
-  (cd "${WORKTREE_DIR}/orchestrator" && npm ci --prefer-offline --ignore-scripts >/dev/null)
+  echo "[pilot] 正在沙箱容器内为隔离克隆准备 Linux 匹配的 orchestrator/node_modules..."
+  docker run --rm \
+    --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp \
+    --entrypoint bash \
+    -v "${WORKTREE_DIR}:/workspace/repo:rw" \
+    rd-sandbox-node:latest -euo pipefail -c \
+    "cd /workspace/repo/orchestrator && npm ci --ignore-scripts >/dev/null"
 fi
 
 # 容器内调用智谱 Anthropic 兼容端点（试跑专用，不写入仓库）
