@@ -278,6 +278,13 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.equal(outOff.finalState, "HUMAN_GATE");
     assert.equal(outOff.riskLevel, "L0");
 
+    // HUMAN_GATE 挂起期间应继续持有路径锁，防止并发任务修改重叠目录
+    const lockedConflict = store.acquirePathLocks("yqg-agent/reddragon", "RD-CONFLICT", ["doc"]);
+    assert.equal(lockedConflict.acquired, false);
+    assert.equal(lockedConflict.conflicts[0]?.heldBy, "RD-SM-01");
+
+    // 审批结束释放路径锁后，新任务可正常入队
+    store.releasePathLocks("RD-SM-01");
     const orchOn = new RedDragonOrchestrator({
       repoDir,
       adapterName: "fake",
@@ -289,6 +296,95 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     });
     const outOn = await orchOn.execute({ ...makeTask(baseSha, true), task_id: "RD-SM-02" });
     assert.equal(outOn.finalState, "MERGE_QUEUE");
+  });
+
+  it("真实费用达上限立即触发 BUDGET_EXCEEDED，空 Diff 禁止走 L0 自动放行，且路径锁支持 TTL 过期回收", async () => {
+    // 1. 费用硬熔断
+    const costRunner: AgentSandboxRunner = {
+      run: async () => ({
+        exitCode: 0,
+        untrustedResult: null,
+        stderr: "",
+        authoritativeFacts: {
+          actual_coding_model: "m1",
+          actual_coding_provider_family: "fam-a",
+          actual_coding_residency: "on_prem",
+          actual_cost_usd: 2.5,
+          actual_head_sha: baseSha,
+        },
+      }),
+    };
+    const costOrch = new RedDragonOrchestrator({
+      repoDir,
+      adapterName: "fake",
+      trustedRef: "main",
+      policy: makePolicy("enforce"),
+      store,
+      runner: costRunner,
+      notifier,
+    });
+    const costOut = await costOrch.execute({ ...makeTask(baseSha, true), task_id: "RD-COST" });
+    assert.equal(costOut.finalState, "ESCALATED");
+    assert.equal(costOut.escalationTrigger, "BUDGET_EXCEEDED");
+
+    // 2. 空 Diff 拦截（退出码 0 但没有改动任何文件）
+    const emptyRunner: AgentSandboxRunner = {
+      run: async () => ({ exitCode: 0, untrustedResult: null, stderr: "" }),
+    };
+    const emptyOrch = new RedDragonOrchestrator({
+      repoDir,
+      adapterName: "fake",
+      trustedRef: "main",
+      policy: makePolicy("enforce"),
+      store,
+      runner: emptyRunner,
+      notifier,
+    });
+    const emptyOut = await emptyOrch.execute({ ...makeTask(baseSha, true), task_id: "RD-EMPTY" });
+    assert.equal(emptyOut.finalState, "ESCALATED");
+    assert.equal(emptyOut.escalationTrigger, "AGENT_REQUESTED_HUMAN");
+
+    // 3. path_locks TTL 过期回收
+    store.upsertTask({
+      task_id: "RD-TTL-1",
+      repo: "yqg-agent/reddragon",
+      pr_number: null,
+      state: "HUMAN_GATE",
+      risk_level: "L1",
+      trusted_author: true,
+      base_sha: baseSha,
+      head_sha: baseSha,
+      infra_retries: 0,
+      local_fix_rounds: 0,
+      review_fix_rounds: 0,
+      actual_cost_usd: 0,
+      locked_paths: ["ttl-dir"],
+    });
+    store.upsertTask({
+      task_id: "RD-TTL-2",
+      repo: "yqg-agent/reddragon",
+      pr_number: null,
+      state: "INTAKE",
+      risk_level: "L1",
+      trusted_author: true,
+      base_sha: baseSha,
+      head_sha: baseSha,
+      infra_retries: 0,
+      local_fix_rounds: 0,
+      review_fix_rounds: 0,
+      actual_cost_usd: 0,
+      locked_paths: ["ttl-dir"],
+    });
+    assert.equal(store.acquirePathLocks("yqg-agent/reddragon", "RD-TTL-1", ["ttl-dir"], 60).acquired, true);
+    assert.equal(store.acquirePathLocks("yqg-agent/reddragon", "RD-TTL-2", ["ttl-dir"]).acquired, false);
+    const expiredDb = new SqliteStateStore(join(dbDir, "state.db"));
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (expiredDb as any).db.prepare("UPDATE path_locks SET expires_at = '2000-01-01T00:00:00.000Z' WHERE task_id = 'RD-TTL-1'").run();
+      assert.equal(expiredDb.acquirePathLocks("yqg-agent/reddragon", "RD-TTL-2", ["ttl-dir"]).acquired, true);
+    } finally {
+      expiredDb.close();
+    }
   });
 
   it("退出码 40 走指数退避且不消耗修复轮次，local 与 review 预算相互独立", async () => {

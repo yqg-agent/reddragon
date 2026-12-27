@@ -100,6 +100,7 @@ export class SqliteStateStore {
         path_prefix TEXT NOT NULL,
         task_id TEXT NOT NULL,
         locked_at TEXT NOT NULL,
+        expires_at TEXT,
         PRIMARY KEY(repo, path_prefix),
         FOREIGN KEY(task_id) REFERENCES tasks(task_id)
       );
@@ -127,6 +128,12 @@ export class SqliteStateStore {
         created_at TEXT NOT NULL
       );
     `);
+
+    // 兼容历史库：若 path_locks 尚无 expires_at 列，则幂等补齐 TTL 租约字段
+    const lockCols = this.db.prepare("PRAGMA table_info(path_locks)").all() as Array<{ name: string }>;
+    if (!lockCols.some((c) => c.name === "expires_at")) {
+      this.db.exec("ALTER TABLE path_locks ADD COLUMN expires_at TEXT;");
+    }
   }
 
   /** 新增或更新任务状态快照 */
@@ -198,12 +205,14 @@ export class SqliteStateStore {
 
   /**
    * 原子申请模块路径互斥锁，防止两个并行任务同时修改同一目录造成冲突与预算浪费。
+   * 支持 expires_at TTL 租约回收，避免异常崩溃后留下永久僵尸锁。
    * 返回 { acquired: true } 或冲突的任务 ID 列表。
    */
   acquirePathLocks(
     repo: string,
     taskId: string,
-    pathPrefixes: string[]
+    pathPrefixes: string[],
+    ttlSeconds = 86_400
   ): { acquired: boolean; conflicts: Array<{ path: string; heldBy: string }> } {
     const normalized = Array.from(
       new Set(pathPrefixes.map((p) => p.replace(/\/+$/, "") || "."))
@@ -212,6 +221,13 @@ export class SqliteStateStore {
 
     this.db.exec("BEGIN IMMEDIATE;");
     try {
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      // 先回收已过期租约，防止进程硬崩溃后路径锁永久卡死
+      this.db
+        .prepare("DELETE FROM path_locks WHERE repo = ? AND expires_at IS NOT NULL AND expires_at <= ?")
+        .run(repo, now);
+
       const existing = this.db
         .prepare("SELECT path_prefix, task_id FROM path_locks WHERE repo = ?")
         .all(repo) as Array<{ path_prefix: string; task_id: string }>;
@@ -231,12 +247,12 @@ export class SqliteStateStore {
         return { acquired: false, conflicts };
       }
 
-      const now = new Date().toISOString();
+      const expiresAt = new Date(nowMs + Math.max(1, ttlSeconds) * 1000).toISOString();
       const insert = this.db.prepare(
-        "INSERT OR REPLACE INTO path_locks (repo, path_prefix, task_id, locked_at) VALUES (?, ?, ?, ?)"
+        "INSERT OR REPLACE INTO path_locks (repo, path_prefix, task_id, locked_at, expires_at) VALUES (?, ?, ?, ?, ?)"
       );
       for (const prefix of normalized) {
-        insert.run(repo, prefix, taskId, now);
+        insert.run(repo, prefix, taskId, now, expiresAt);
       }
       this.db.exec("COMMIT;");
       return { acquired: true, conflicts: [] };

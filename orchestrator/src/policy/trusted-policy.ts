@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
 import { minimatch } from "minimatch";
 import YAML from "yaml";
 import type {
@@ -11,24 +12,42 @@ import type {
 
 /**
  * 宿主机安全 Git 执行器：
- * 禁用 hooksPath、fsmonitor 与 external diff 并强制超时，防止恶意仓库 .git/config 诱导宿主机执行命令。
+ * 1. 隔离系统/全局 Git 配置，禁用 hooksPath、fsmonitor、symlinks 与 external diff，防止恶意仓库诱导命令执行；
+ * 2. 精确声明 safe.directory 绝对路径（严禁使用 *），兼容容器 UID 与宿主机不一致场景；
+ * 3. 强制 core.quotepath=false，避免中文路径被转义成八进制串而绕过 minimatch 风险与受保护路径判定。
  */
 export function safeGit(repoDir: string, args: string[], timeoutMs = 30_000): string {
+  const absRepoDir = resolve(repoDir);
   return execFileSync(
     "git",
     [
+      "-c",
+      `safe.directory=${absRepoDir}`,
+      "-c",
+      "core.quotepath=false",
+      "-c",
+      "core.symlinks=false",
       "-c",
       "core.hooksPath=/dev/null",
       "-c",
       "core.fsmonitor=false",
       "-c",
       "core.pager=cat",
+      "-c",
+      "diff.external=",
       ...args,
     ],
     {
-      cwd: repoDir,
+      cwd: absRepoDir,
       encoding: "utf-8",
       timeout: timeoutMs,
+      maxBuffer: 10 * 1024 * 1024,
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+      },
       stdio: ["pipe", "pipe", "pipe"],
     }
   );

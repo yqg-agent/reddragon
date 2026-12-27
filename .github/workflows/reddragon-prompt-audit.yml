@@ -19,9 +19,9 @@ on:
 permissions: {}
 
 jobs:
-  # 双工作区隔离：使用受保护主干的 linter 检查 PR 分支的 AGENTS.md / REVIEW.md
+  # 双工作区隔离：使用受保护主干的 linter 检查 PR 分支的 AGENTS.md / REVIEW.md（仅同仓 PR，隔离外部 Fork PR）
   static-lint:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux]
     timeout-minutes: 5
     permissions:
@@ -46,14 +46,13 @@ jobs:
             pr-workspace/AGENTS.md \
             pr-workspace/REVIEW.md
 
-  # 仅定时/手动触发时申请写权限，使用私有化模型审计并自动提瘦身 PR（需人类审批）
+  # 仅定时/手动触发时运行静态预算检查，当前尚未自动提交 PR，遵循最小权限原则仅申请只读权限
   semantic-audit-schedule:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, linux]
     timeout-minutes: 10
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
       - name: 检出受保护主干
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

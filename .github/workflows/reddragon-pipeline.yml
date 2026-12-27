@@ -109,27 +109,38 @@ jobs:
         run: |
           echo "::notice::外部 Fork PR 不注入任何 LLM/飞书凭证，请维护者人工核验后接管。"
 
-  # Job 3: Issue 标签派发（严格校验操作者权限，防止外部滥用烧预算）
+  # Job 3: Issue 标签派发（校验贴标签者 sender 的协作者权限，允许维护者给外部社区 Issue 打标）
   issue-auto-dispatch:
-    if: >-
-      github.event_name == 'issues' &&
-      github.event.label.name == 'reddragon:auto' &&
-      (github.event.issue.author_association == 'OWNER' ||
-       github.event.issue.author_association == 'MEMBER' ||
-       github.event.issue.author_association == 'COLLABORATOR')
+    if: github.event_name == 'issues' && github.event.label.name == 'reddragon:auto'
     runs-on: [self-hosted, linux]
     timeout-minutes: 5
     permissions:
       contents: read
       issues: read
     steps:
+      - name: 校验贴标签者拥有仓库写权限（admin / maintain / write）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SENDER_LOGIN: ${{ github.event.sender.login }}
+        run: |
+          set -euo pipefail
+          PERM=$(gh api "repos/${REPO}/collaborators/${SENDER_LOGIN}/permission" --jq '.permission' 2>/dev/null || echo "none")
+          if [[ "$PERM" != "admin" && "$PERM" != "maintain" && "$PERM" != "write" ]]; then
+            echo "::notice::触发人 ${SENDER_LOGIN} 权限为 ${PERM}，无权派发自动研发任务，已忽略。"
+            exit 0
+          fi
+          echo "ALLOWED=true" >> "$GITHUB_ENV"
+
       - name: 从受保护主干检出编排器
+        if: env.ALLOWED == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           persist-credentials: false
 
       - name: 记录受控派发请求（不直接将 Issue 正文拼接进 Shell）
+        if: env.ALLOWED == 'true'
         env:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           SENDER_LOGIN: ${{ github.event.sender.login }}

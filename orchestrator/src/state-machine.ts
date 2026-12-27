@@ -88,6 +88,8 @@ export class RedDragonOrchestrator {
     let currentHeadSha = task.repo.base_sha;
     let runAttempt = task.run_attempt;
     let previousBlockingFindings: unknown[] = [];
+    // 当任务挂起至 HUMAN_GATE 或 MERGE_QUEUE 时保持路径锁，防止审批期间并发任务踩踏同一目录；仅在终态或异常时释放
+    let keepLocks = false;
     const observedViolations: string[] = [];
 
     const maxInfra = this.ctx.policy.defaults.infra_retry_limit;
@@ -160,6 +162,26 @@ export class RedDragonOrchestrator {
         // 仅累加来自 LLM 网关的真实账本费用，不信任沙箱上报值
         if (execRes.authoritativeFacts) {
           totalCostUsd += execRes.authoritativeFacts.actual_cost_usd;
+        }
+
+        // 真实费用硬熔断：公网付费 API 场景下超过任务预算立即终止，严禁继续自愈/评审烧钱
+        if (task.budgets.max_cost_usd > 0 && totalCostUsd >= task.budgets.max_cost_usd) {
+          return await this.escalate({
+            task,
+            state: "ESCALATED",
+            trigger: "BUDGET_EXCEEDED",
+            riskLevel: currentRisk,
+            headSha: currentHeadSha,
+            infraRetries,
+            localFixRounds,
+            reviewFixRounds,
+            totalCostUsd,
+            observedViolations,
+            details: [
+              `任务累计真实费用 $${totalCostUsd.toFixed(4)} 已达到或超过预算上限 $${task.budgets.max_cost_usd.toFixed(4)}`,
+            ],
+            artifactDir: execRes.archivedArtifactsDir,
+          });
         }
 
         // 退出码 40：基础设施瞬时故障 -> 指数退避重试，不消耗代码修复预算
@@ -302,6 +324,26 @@ export class RedDragonOrchestrator {
             });
           }
 
+          // 空 Diff 拦截：沙箱退出码 0 但没有任何真实文件改动时，禁止走 L0 自动合并，强制转人工核查
+          if (postCheck.changedFiles.length === 0) {
+            return await this.escalate({
+              task,
+              state: "ESCALATED",
+              trigger: "AGENT_REQUESTED_HUMAN",
+              riskLevel: currentRisk,
+              headSha: currentHeadSha,
+              infraRetries,
+              localFixRounds,
+              reviewFixRounds,
+              totalCostUsd,
+              observedViolations,
+              details: [
+                "沙箱返回成功（退出码 0），但宿主机三点 Diff 未检测到任何文件改动（空 Diff 拦截），请人工核查任务目标或适配器日志。",
+              ],
+              artifactDir: execRes.archivedArtifactsDir,
+            });
+          }
+
           // 基于宿主机真实 Diff 文件列表、行数与作者信任度重评风险等级
           currentRisk = evaluateRiskLevel(
             postCheck.changedFiles,
@@ -368,6 +410,7 @@ export class RedDragonOrchestrator {
 
           if (!canAutoMerge) {
             persistState("HUMAN_GATE");
+            keepLocks = true;
             this.ctx.store.appendAuditEvent(task.task_id, "APPROVAL_REQUIRED", {
               headSha: currentHeadSha,
               riskLevel: currentRisk,
@@ -399,6 +442,7 @@ export class RedDragonOrchestrator {
           }
 
           persistState("MERGE_QUEUE");
+          keepLocks = true;
           this.ctx.store.appendAuditEvent(task.task_id, "ENTER_MERGE_QUEUE", {
             headSha: currentHeadSha,
             riskLevel: currentRisk,
@@ -434,7 +478,10 @@ export class RedDragonOrchestrator {
         });
       }
     } finally {
-      this.ctx.store.releasePathLocks(task.task_id);
+      // 仅在终态（ESCALATED/REJECTED/CLOSED）或未捕获异常时释放路径锁；挂起态靠审批流完成或 TTL 租约回收释放
+      if (!keepLocks) {
+        this.ctx.store.releasePathLocks(task.task_id);
+      }
     }
   }
 

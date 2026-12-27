@@ -242,6 +242,10 @@ describe("P0 安全漏洞回归测试", () => {
     git(tmpDir, ["add", "."]);
     git(tmpDir, ["commit", "-m", "base"]);
     const baseSha = git(tmpDir, ["rev-parse", "HEAD"]);
+    // 模拟真实代码变更（空 Diff 会被宿主机防线升级人工）
+    writeFileSync(join(tmpDir, "notes.txt"), "changed\n");
+    git(tmpDir, ["add", "."]);
+    git(tmpDir, ["commit", "-m", "task change"]);
 
     const blocker = { fingerprint: "fp-1", severity: "Important" };
     const seenPrev: unknown[][] = [];

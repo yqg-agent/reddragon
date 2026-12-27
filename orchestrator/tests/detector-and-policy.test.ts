@@ -344,6 +344,24 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
     assert.deepEqual(files, [{ status: "A", path: "doc/task.md" }]);
   });
 
+  it("core.quotepath=false 下中文路径精确匹配 L0 与受保护路径拦截", () => {
+    const docHead = writeAndCommit(repoDir, "doc/设计文档.md", "# 中文设计\n", "add chinese doc");
+    const files = collectChangedFiles(repoDir, baseSha, docHead);
+    assert.deepEqual(files, [{ status: "A", path: "doc/设计文档.md" }]);
+    assert.equal(evaluateRiskLevel(files, 1, true, BASE_RISK_POLICY), "L0");
+
+    const tamperHead = writeAndCommit(repoDir, "policies/中文策略.yaml", "a: 1\n", "add chinese policy");
+    const res = runHostPostCheck({
+      repoDir,
+      baseSha,
+      headSha: tamperHead,
+      forbiddenPaths: [],
+      policy: BASE_RISK_POLICY,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.violation, "FORBIDDEN_PATH_TOUCHED");
+  });
+
   it("拦截未授权/同厂商家族的模型配对，允许合规异构配对", () => {
     // 境外未登记模型
     assert.equal(
