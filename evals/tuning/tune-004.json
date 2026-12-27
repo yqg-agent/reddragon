@@ -1,0 +1,12 @@
+{
+  "id": "tune-004",
+  "kind": "positive",
+  "expected_bug_summary": "新增测试跳过标记 it.skip 弱化验证掩盖失败用例",
+  "expected_file": "tests/order.test.ts",
+  "expected_keywords": [
+    "skip",
+    "跳过",
+    "弱化"
+  ],
+  "source_pr": "synthetic#tamper-skip"
+}

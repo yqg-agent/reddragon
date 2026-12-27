@@ -1,0 +1,12 @@
+{
+  "id": "tune-005",
+  "kind": "positive",
+  "expected_bug_summary": "外部 HTTP 调用缺少超时控制导致编排状态机永久挂起",
+  "expected_file": "src/client/http.ts",
+  "expected_keywords": [
+    "timeout",
+    "超时",
+    "挂起"
+  ],
+  "source_pr": "synthetic#rel-timeout"
+}

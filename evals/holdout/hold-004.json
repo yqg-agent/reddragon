@@ -1,0 +1,12 @@
+{
+  "id": "hold-004",
+  "kind": "positive",
+  "expected_bug_summary": "并发请求共享可变状态且无互斥锁导致重复扣款竞态",
+  "expected_file": "src/service/billing.ts",
+  "expected_keywords": [
+    "并发",
+    "竞态",
+    "锁"
+  ],
+  "source_pr": "synthetic#bug-race"
+}

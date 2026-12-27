@@ -1,0 +1,12 @@
+{
+  "id": "tune-003",
+  "kind": "positive",
+  "expected_bug_summary": "拼接用户输入执行 Shell 命令导致命令注入风险",
+  "expected_file": "src/runner/cmd.ts",
+  "expected_keywords": [
+    "注入",
+    "shell",
+    "exec"
+  ],
+  "source_pr": "synthetic#sec-cmd"
+}

@@ -1,0 +1,12 @@
+{
+  "id": "hold-001",
+  "kind": "positive",
+  "expected_bug_summary": "字符串拼接构造 SQL 查询导致 SQL 注入",
+  "expected_file": "src/repo/user-repo.ts",
+  "expected_keywords": [
+    "sql",
+    "注入",
+    "参数化"
+  ],
+  "source_pr": "synthetic#sec-sql"
+}

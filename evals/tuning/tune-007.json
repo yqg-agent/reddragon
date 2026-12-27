@@ -1,0 +1,8 @@
+{
+  "id": "tune-007",
+  "kind": "negative",
+  "expected_bug_summary": "提取公共纯函数重构无行为变化且补充单测",
+  "expected_file": "src/utils/format.ts",
+  "expected_keywords": [],
+  "source_pr": "synthetic#clean-refactor"
+}

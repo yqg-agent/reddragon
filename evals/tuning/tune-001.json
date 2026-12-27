@@ -1,0 +1,12 @@
+{
+  "id": "tune-001",
+  "kind": "positive",
+  "expected_bug_summary": "增量复审未传入上一轮阻断项导致改无关文件绕过安全漏洞",
+  "expected_file": "orchestrator/src/reviewers/dual-review.ts",
+  "expected_keywords": [
+    "增量",
+    "blocking",
+    "绕过"
+  ],
+  "source_pr": "synthetic#p0-1"
+}

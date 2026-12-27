@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it } from "node:test";
 import {
   isEvalRegressionFree,
@@ -82,5 +84,47 @@ describe("eval-runner 分阶段召回率与回归准入测试", () => {
     );
     assert.equal(regCheck.ok, false);
     assert.equal(regCheck.reasons.length, 2);
+  });
+
+  it("仓库公开 evals/tuning 与 evals/holdout 基准样本均合法且可被 scoreEvalSuite 打分", () => {
+    const loadDir = (rel: string): EvalCase[] => {
+      const dir = resolve(process.cwd(), "..", rel);
+      return readdirSync(dir)
+        .filter((f) => f.endsWith(".json"))
+        .map((f) => JSON.parse(readFileSync(resolve(dir, f), "utf-8")) as EvalCase);
+    };
+    const tuning = loadDir("evals/tuning");
+    const holdout = loadDir("evals/holdout");
+    assert.ok(tuning.length >= 8, `tuning 样本数不足: ${tuning.length}`);
+    assert.ok(holdout.length >= 6, `holdout 样本数不足: ${holdout.length}`);
+
+    for (const c of [...tuning, ...holdout]) {
+      assert.ok(c.id && c.expected_bug_summary);
+      assert.ok(c.kind === "positive" || c.kind === "negative");
+      if (c.kind === "positive") {
+        assert.ok(c.expected_keywords.length > 0, `${c.id} 正样本缺少 expected_keywords`);
+      }
+    }
+
+    const mockReport = scoreEvalSuite(
+      holdout,
+      holdout.map((c) => ({
+        caseId: c.id,
+        rawFindings:
+          c.kind === "positive"
+            ? [makeFinding(`f-${c.id}`, c.expected_file ?? "a.ts", c.expected_keywords[0] ?? "bug")]
+            : [],
+        postVoterFindings:
+          c.kind === "positive"
+            ? [makeFinding(`f-${c.id}`, c.expected_file ?? "a.ts", c.expected_keywords[0] ?? "bug")]
+            : [],
+        finalFindings:
+          c.kind === "positive"
+            ? [makeFinding(`f-${c.id}`, c.expected_file ?? "a.ts", c.expected_keywords[0] ?? "bug")]
+            : [],
+      }))
+    );
+    assert.equal(mockReport.finalRecall, 1);
+    assert.equal(mockReport.falsePositiveRate, 0);
   });
 });

@@ -1,0 +1,8 @@
+{
+  "id": "hold-006",
+  "kind": "negative",
+  "expected_bug_summary": "升级无漏洞小版本依赖并保持全量测试通过",
+  "expected_file": "package.json",
+  "expected_keywords": [],
+  "source_pr": "synthetic#clean-dep"
+}

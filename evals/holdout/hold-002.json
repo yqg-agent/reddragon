@@ -1,0 +1,12 @@
+{
+  "id": "hold-002",
+  "kind": "positive",
+  "expected_bug_summary": "沙箱产物归档未拦截符号链接导致宿主机敏感文件越权读取",
+  "expected_file": "orchestrator/src/runner/docker-runner.ts",
+  "expected_keywords": [
+    "符号链接",
+    "symlink",
+    "越权"
+  ],
+  "source_pr": "synthetic#p0-4"
+}
