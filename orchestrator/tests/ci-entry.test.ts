@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { runCiGate } from "../src/entries/ci-entry.js";
+import { buildCiDualReviewFromEnv, runCiGate } from "../src/entries/ci-entry.js";
+import type { SecurityPolicyConfig } from "../src/types.js";
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf-8" }).trim();
@@ -204,5 +205,43 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.equal(res.passed, true);
     assert.equal(res.riskLevel, "L1");
     assert.ok(res.summaryMarkdown.includes("PASS"));
+  });
+
+  it("buildCiDualReviewFromEnv 在未配置凭证时跳过，配置后自动构造双轨评审引擎", () => {
+    const mockPolicy = {
+      schema_version: "2.1",
+      data_residency: {
+        enforce_no_cross_border: false,
+        allowed_residency_tiers: ["on_prem", "cn_compliant", "global_zdr"],
+        block_cli_telemetry: true,
+        forbidden_egress_methods: ["POST"],
+        allow_post_only_to: ["reddragon-llm-gateway"],
+      },
+      allowed_models: [],
+      scanner_mapping: {
+        gitleaks: { default: "Important" },
+        semgrep: {
+          CRITICAL: "Important",
+          HIGH: "Important",
+          MEDIUM: { L0: "Nit", L1: "Nit", L2: "Important" },
+          LOW: "Nit",
+        },
+        osv_scanner: { min_blocking_cvss: 7 },
+        license: { blocked_licenses: [] },
+      },
+      trigger_auth: {
+        allowed_author_associations: ["OWNER"],
+        max_concurrent_tasks_per_repo: 3,
+        daily_budget_usd: 100,
+      },
+    } satisfies SecurityPolicyConfig;
+
+    assert.equal(buildCiDualReviewFromEnv(mockPolicy, {}), undefined);
+    const configured = buildCiDualReviewFromEnv(mockPolicy, {
+      ZHIPU_API_KEY: "dummy-zhipu",
+      REDDRAGON_CODING_MODEL: "glm-5.3-flash",
+    });
+    assert.ok(configured);
+    assert.equal(configured.codingModelId, "glm-5.3-flash");
   });
 });

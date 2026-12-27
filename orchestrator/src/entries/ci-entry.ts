@@ -8,7 +8,8 @@ import {
   loadTrustedSecurityPolicy,
   runHostPostCheck,
 } from "../policy/trusted-policy.js";
-import type { DualReviewEngine, ReviewFinding } from "../reviewers/dual-review.js";
+import { DualReviewEngine, type ReviewFinding } from "../reviewers/dual-review.js";
+import { CompliantGatewayReviewClient } from "../reviewers/gateway-client.js";
 import type { RiskLevel, SecurityPolicyConfig } from "../types.js";
 
 /** 解析 Gitleaks JSON 报告并归一化为 SECURITY_TOOL 发现 */
@@ -239,6 +240,49 @@ function parseArg(name: string): string | undefined {
   return process.argv[idx + 1];
 }
 
+/**
+ * 按环境变量构造可选的双轨 AI 评审配置（当未配置任何 API Key 时返回 undefined，保持纯确定性门禁可用）。
+ * 严禁将密钥硬编码进代码或工作流 YAML。
+ */
+export function buildCiDualReviewFromEnv(
+  securityPolicy: SecurityPolicyConfig,
+  env: NodeJS.ProcessEnv = process.env
+): CiGateInput["dualReview"] {
+  const hasKey = Boolean(env.LLM_API_KEY || env.ZHIPU_API_KEY || env.OMLX_API_KEY);
+  if (!hasKey) return undefined;
+
+  const codingModelId = env.REDDRAGON_CODING_MODEL ?? "glm-5.3-flash";
+  const bugScannerModelId = env.REDDRAGON_BUG_MODEL ?? "glm-5.3-flash";
+  const voterModelId = env.REDDRAGON_VOTER_MODEL ?? "glm-5.3-flash";
+  const securityReviewerModelId = env.REDDRAGON_SECURITY_MODEL ?? "qwen4-free";
+
+  const llm = new CompliantGatewayReviewClient({
+    baseUrl: env.LLM_GATEWAY_URL ?? "http://reddragon-llm-gateway:8080",
+    apiKey: env.LLM_API_KEY,
+    securityPolicy,
+    routes: {
+      "glm-5.3-flash": {
+        baseUrl: env.ZHIPU_OPENAI_BASE_URL ?? "https://open.bigmodel.cn/api/coding/paas/v4",
+        apiKeyEnv: "ZHIPU_API_KEY",
+      },
+      "qwen4-free": {
+        baseUrl: env.OMLX_BASE_URL ?? "http://127.0.0.1:8008",
+        apiKeyEnv: "OMLX_API_KEY",
+      },
+    },
+  });
+
+  return {
+    engine: new DualReviewEngine({
+      llm,
+      bugScannerModelId,
+      voterModelId,
+      securityReviewerModelId,
+    }),
+    codingModelId,
+  };
+}
+
 // 仅在作为命令行入口直接执行时触发（使用 pathToFileURL 兼容含空格路径）
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const prRepoDir = parseArg("--pr-repo-dir");
@@ -249,15 +293,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.error("缺少必填参数：--pr-repo-dir / --trusted-repo-dir / --base-sha / --head-sha");
     process.exit(2);
   }
+  const trustedRef = parseArg("--trusted-ref") ?? "HEAD";
+  const securityPolicy = loadTrustedSecurityPolicy(trustedRepoDir, trustedRef);
+  const dualReview =
+    parseArg("--skip-ai-review") === "true"
+      ? undefined
+      : buildCiDualReviewFromEnv(securityPolicy);
+
   runCiGate({
     prRepoDir,
     trustedRepoDir,
-    trustedRef: parseArg("--trusted-ref") ?? "HEAD",
+    trustedRef,
     baseSha,
     headSha,
     trustedAuthor: parseArg("--trusted-author") === "true",
     gitleaksReportPath: parseArg("--gitleaks-report"),
     semgrepReportPath: parseArg("--semgrep-report"),
+    dualReview,
   })
     .then((result) => {
       console.log(result.summaryMarkdown);
