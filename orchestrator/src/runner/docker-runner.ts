@@ -91,7 +91,14 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
 
     const safeId = task.task_id.toLowerCase().replace(/[^a-z0-9-]/g, "");
     const containerName = `rd-${safeId}-${task.run_attempt}-${Date.now()}`;
-    const args = this.buildDockerArgs(containerName, adapterName, toolchain.image, ioDir, policyDir);
+    const args = this.buildDockerArgs(
+      containerName,
+      adapterName,
+      toolchain.image,
+      ioDir,
+      policyDir,
+      toolchain.stack
+    );
 
     try {
       const { exitCode, stderr, timedOut } = await this.spawnWithTimeout(
@@ -169,10 +176,25 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     adapterName: string,
     image: string,
     ioDir: string,
-    policyDir: string
+    policyDir: string,
+    stack?: ToolchainProfile["stack"]
   ): string[] {
     const uid = this.opts.hostUid ?? process.getuid?.() ?? 1000;
     const gid = this.opts.hostGid ?? process.getgid?.() ?? 1000;
+
+    // Go 的 go test 会在 /tmp 下编译并执行临时二进制，需移除 noexec；其他栈保持默认最小权限
+    const needsExecTmp = stack === "go" || image.includes("rd-sandbox-go");
+    const tmpMount = needsExecTmp ? "/tmp:rw,nosuid,size=1g" : "/tmp:rw,noexec,nosuid,size=1g";
+
+    const noProxyHosts = new Set(["localhost", "127.0.0.1", "reddragon-llm-gateway"]);
+    if (this.opts.llmGatewayUrl) {
+      try {
+        const host = new URL(this.opts.llmGatewayUrl).hostname;
+        if (host) noProxyHosts.add(host);
+      } catch {
+        // 忽略非法 URL，保留默认 NO_PROXY 列表
+      }
+    }
 
     const args = [
       "run",
@@ -185,7 +207,7 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
       "--security-opt=no-new-privileges",
       "--read-only",
       "--tmpfs",
-      "/tmp:rw,noexec,nosuid,size=1g",
+      tmpMount,
       // 为只读根文件系统下的 git config --global 与 Agent CLI 缓存提供一次性内存 HOME，容器销毁即清空
       "-e",
       "HOME=/tmp",
@@ -195,16 +217,16 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
       `--network=${this.opts.network}`,
       "-e",
       `ADAPTER_NAME=${adapterName}`,
-      // 强制关闭各类 CLI 遥测与非必要外连，满足数据不出境要求
+      // 强制关闭各类 CLI 遥测与非必要外连
       "-e",
       "DO_NOT_TRACK=1",
       "-e",
       "DISABLE_TELEMETRY=1",
       "-e",
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-      // 强制内部 LLM 网关不经过正向代理
+      // 强制内部 LLM 网关（含自定义域名/内网 IP）不经过正向代理
       "-e",
-      "NO_PROXY=localhost,127.0.0.1,reddragon-llm-gateway",
+      `NO_PROXY=${Array.from(noProxyHosts).join(",")}`,
       "-v",
       `${this.opts.repoWorktreeDir}:/workspace/repo:rw`,
       "-v",

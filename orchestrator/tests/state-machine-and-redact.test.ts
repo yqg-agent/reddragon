@@ -179,6 +179,18 @@ describe("redactSecrets 与 DockerSandboxRunner 参数安全测试", () => {
     assert.ok(args.includes("DO_NOT_TRACK=1"));
     assert.ok(args.includes("DISABLE_TELEMETRY=1"));
     assert.ok(args.includes("/tmp/policy:/workspace/policy:ro"));
+    assert.ok(args.includes("/tmp:rw,noexec,nosuid,size=1g"));
+
+    // 自定义内网网关域名应自动追加至 NO_PROXY；Go 栈 /tmp 移除 noexec
+    const goRunner = new DockerSandboxRunner({
+      network: "sandbox-isolated",
+      repoWorktreeDir: "/tmp/repo",
+      archiveRootDir: "/tmp/archive",
+      llmGatewayUrl: "https://llm.corp.internal:8443",
+    });
+    const goArgs = goRunner.buildDockerArgs("rd-go", "claude-code", "rd-sandbox-go:latest", "/tmp/io", "/tmp/policy", "go");
+    assert.ok(goArgs.some((a) => a.startsWith("NO_PROXY=") && a.includes("llm.corp.internal")));
+    assert.ok(goArgs.includes("/tmp:rw,nosuid,size=1g"));
   });
 });
 
