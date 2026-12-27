@@ -1,0 +1,231 @@
+name: RedDragon Reusable Gate
+
+on:
+  workflow_call:
+    inputs:
+      preset:
+        description: "环境预设：public-cloud | local-solo | airgapped-enterprise"
+        required: false
+        type: string
+        default: "public-cloud"
+      mode:
+        description: "运行模式：gate | confirm-l2"
+        required: false
+        type: string
+        default: "gate"
+      runs_on:
+        description: "Runner 标签 JSON 字符串，默认 [\"ubuntu-latest\"]"
+        required: false
+        type: string
+        default: '["ubuntu-latest"]'
+      gate_image:
+        description: "不可变门禁镜像（必须包含 @sha256:<64位hex> 摘要，严禁可变 Tag）"
+        required: true
+        type: string
+      pr_number:
+        description: "confirm-l2 模式必填：目标 PR 编号"
+        required: false
+        type: string
+        default: ""
+      head_sha:
+        description: "confirm-l2 模式必填：精确绑定的 40 位 Commit SHA"
+        required: false
+        type: string
+        default: ""
+      reason:
+        description: "confirm-l2 模式必填：人工核验理由（至少 8 字）"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      LLM_API_KEY:
+        required: false
+      STATE_HMAC_KEY:
+        required: false
+
+# 顶层零权限，所有权限严格下沉至 Job 级最小集
+permissions: {}
+
+jobs:
+  # Job A：三区物理隔离门禁（严禁执行目标仓或 PR 内的任何业务脚本）
+  gate:
+    if: inputs.mode == 'gate' && github.event_name == 'pull_request'
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+      actions: read
+    steps:
+      - name: 1. 强校验门禁镜像必须锁定不可变 SHA-256 摘要
+        env:
+          GATE_IMAGE: ${{ inputs.gate_image }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$GATE_IMAGE" =~ ^.+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::gate_image 必须锁定 @sha256:<64位hex> 不可变摘要，禁止使用可变 Tag: ${GATE_IMAGE}"
+            exit 1
+          fi
+
+      - name: 2. 检出 Zone 2 受保护主干策略区（refs/heads/<base_ref>）
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/${{ github.base_ref }}
+          path: .reddragon-policy
+          persist-credentials: false
+          submodules: false
+          lfs: false
+
+      - name: 3. 检出 Zone 3 不可信 PR 数据区（精确 head.sha）
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr-workspace
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+          lfs: false
+
+      - name: 4. 补拉 base.sha 确保三点 Diff 的 merge-base 完整存在
+        working-directory: pr-workspace
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git -c core.hooksPath=/dev/null fetch --no-tags --depth=1 origin "$BASE_SHA" || true
+
+      - name: 5. 运行 Zone 1 不可变只读门禁容器（Gitleaks + 离线 Semgrep + 双轨评审）
+        env:
+          GATE_IMAGE: ${{ inputs.gate_image }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          AUTHOR_ASSOC: ${{ github.event.pull_request.author_association }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          STATE_HMAC_KEY: ${{ secrets.STATE_HMAC_KEY }}
+        run: |
+          set -euo pipefail
+          IO_DIR="${RUNNER_TEMP}/rd-io"
+          mkdir -p "$IO_DIR"
+
+          TRUSTED_AUTHOR="false"
+          SKIP_AI="false"
+          if [[ "$IS_FORK" == "true" ]]; then
+            # 外部 Fork PR 强制降级：零密钥、非可信作者（封死 L0 自动合并）、仅跑确定性扫描
+            SKIP_AI="true"
+            echo "::notice::外部 Fork PR：跳过 AI 评审并强制 trusted_author=false，完整执行确定性门禁。"
+          elif [[ "$AUTHOR_ASSOC" == "OWNER" || "$AUTHOR_ASSOC" == "MEMBER" ]]; then
+            TRUSTED_AUTHOR="true"
+          fi
+
+          # 对齐宿主机 UID/GID + 只读根文件系统 + 最小 Linux Capabilities + 硬资源上限
+          # 所有变量一律经 -e 注入，命令体使用单引号避免任何 Shell 拼接注入
+          set +e
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=512m \
+            -e HOME=/tmp \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --cpus=2 --memory=2g --pids-limit=128 \
+            --entrypoint bash \
+            -v "${GITHUB_WORKSPACE}/.reddragon-policy:/work/policy:ro" \
+            -v "${GITHUB_WORKSPACE}/pr-workspace:/work/pr:ro" \
+            -v "${IO_DIR}:/work/io:rw" \
+            -e GITHUB_STEP_SUMMARY=/work/io/step-summary.md \
+            -e BASE_SHA="$BASE_SHA" \
+            -e HEAD_SHA="$HEAD_SHA" \
+            -e TRUSTED_AUTHOR="$TRUSTED_AUTHOR" \
+            -e SKIP_AI="$SKIP_AI" \
+            -e LLM_API_KEY="$LLM_API_KEY" \
+            -e STATE_HMAC_KEY="$STATE_HMAC_KEY" \
+            "$GATE_IMAGE" -euo pipefail -c '
+              GL=0
+              gitleaks detect --source=/work/pr --no-banner --max-target-megabytes=5 \
+                --report-format=json --report-path=/work/io/gitleaks.json || GL=$?
+              if [[ "$GL" -ne 0 && "$GL" -ne 1 ]]; then exit 40; fi
+
+              semgrep scan --offline --metrics=off \
+                --max-target-bytes=1000000 --timeout=30 --max-memory=1024 \
+                --json --output=/work/io/semgrep.json \
+                --config=/work/policy/policies/semgrep /work/pr
+
+              node /opt/reddragon/dist/cli.js gate \
+                --pr-repo-dir /work/pr \
+                --trusted-repo-dir /work/policy \
+                --trusted-ref HEAD \
+                --base-sha "$BASE_SHA" \
+                --head-sha "$HEAD_SHA" \
+                --trusted-author "$TRUSTED_AUTHOR" \
+                --skip-ai-review "$SKIP_AI" \
+                --gitleaks-report /work/io/gitleaks.json \
+                --semgrep-report /work/io/semgrep.json
+            '
+          EXIT_CODE=$?
+          set -e
+          if [[ -f "${IO_DIR}/step-summary.md" ]]; then
+            cat "${IO_DIR}/step-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$EXIT_CODE"
+
+  # Job A2：mode: solo 方案 B 人工手动确认（零 issue_comment、防 TOCTOU、禁止豁免确定性红线）
+  confirm-l2:
+    if: inputs.mode == 'confirm-l2' && github.event_name == 'workflow_dispatch'
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: read
+      actions: write
+    steps:
+      - name: 1. 强校验门禁镜像摘要
+        env:
+          GATE_IMAGE: ${{ inputs.gate_image }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$GATE_IMAGE" =~ ^.+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::gate_image 必须锁定 @sha256:<64位hex> 不可变摘要。"
+            exit 1
+          fi
+
+      - name: 2. 检出受保护主干审批配置
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/${{ github.ref_name }}
+          path: .reddragon-policy
+          persist-credentials: false
+          submodules: false
+          lfs: false
+
+      - name: 3. 核验 5 条硬规则并写入不可变 reddragon/l2-approval 凭证
+        env:
+          GATE_IMAGE: ${{ inputs.gate_image }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=128m \
+            -e HOME=/tmp \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            -v "${GITHUB_WORKSPACE}/.reddragon-policy:/work/policy:ro" \
+            -e GH_TOKEN="$GH_TOKEN" \
+            -e GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            -e GITHUB_ACTOR="$GITHUB_ACTOR" \
+            --entrypoint node \
+            "$GATE_IMAGE" /opt/reddragon/dist/cli.js confirm-l2 \
+              --trusted-repo-dir /work/policy \
+              --trusted-ref HEAD \
+              --pr-number "$PR_NUMBER" \
+              --head-sha "$HEAD_SHA" \
+              --reason "$REASON"
