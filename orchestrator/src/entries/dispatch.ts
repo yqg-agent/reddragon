@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -16,7 +16,10 @@ import {
   CompliantGatewayReviewClient,
   type ModelEndpointRoute,
 } from "../reviewers/gateway-client.js";
-import { DockerSandboxRunner } from "../runner/docker-runner.js";
+import {
+  DockerSandboxRunner,
+  type DockerRunnerOptions,
+} from "../runner/docker-runner.js";
 import { RedDragonOrchestrator, type RunOutcome } from "../state-machine.js";
 import { SqliteStateStore } from "../store/sqlite-store.js";
 import type { AgentSandboxRunner, HumanNotifier, TaskInput } from "../types.js";
@@ -49,6 +52,39 @@ export interface DispatchConfig {
   dockerNetwork?: string;
   /** 仅本地干跑，不调用外部 LLM / 飞书 / Docker */
   dryRun?: boolean;
+  /** 可选：向内部 LLM 网关查询真实模型与计费账本的钩子 */
+  resolveAuthoritativeFacts?: DockerRunnerOptions["resolveAuthoritativeFacts"];
+}
+
+/**
+ * 为指定任务创建隔离 Git 独立克隆（零主仓引用、移除 origin 远端）：
+ * 避免 git worktree 的宿主机路径在容器内失效，同时彻底隔离主仓 .git 目录。
+ */
+export function prepareIsolatedSandboxClone(params: {
+  sourceRepoDir: string;
+  cloneDir: string;
+  baseBranch: string;
+  workBranch: string;
+}): string {
+  mkdirSync(dirname(params.cloneDir), { recursive: true });
+  if (existsSync(params.cloneDir)) {
+    rmSync(params.cloneDir, { recursive: true, force: true });
+  }
+  safeGit(params.sourceRepoDir, [
+    "clone",
+    "--no-hardlinks",
+    "--branch",
+    params.baseBranch,
+    params.sourceRepoDir,
+    params.cloneDir,
+  ]);
+  try {
+    safeGit(params.cloneDir, ["remote", "remove", "origin"]);
+  } catch {
+    // 若源仓本就无 origin 则忽略
+  }
+  safeGit(params.cloneDir, ["checkout", "-B", params.workBranch]);
+  return safeGit(params.cloneDir, ["rev-parse", "HEAD"]).trim();
 }
 
 /**
@@ -230,6 +266,7 @@ function buildDefaultRunner(cfg: DispatchConfig): AgentSandboxRunner {
     egressProxyUrl: cfg.gateway?.egressProxyUrl,
     llmGatewayUrl: cfg.gateway?.baseUrl,
     ephemeralTaskToken: cfg.gateway?.ephemeralTaskToken,
+    resolveAuthoritativeFacts: cfg.resolveAuthoritativeFacts,
   });
 }
 
@@ -241,11 +278,25 @@ function parseArg(name: string): string | undefined {
 
 // 命令行直接执行入口（使用 pathToFileURL 兼容含空格路径）
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const repoDir = parseArg("--repo-dir") ?? process.cwd();
+  const sourceRepoDir = parseArg("--repo-dir") ?? process.cwd();
   const taskId = parseArg("--task-id") ?? `RD-LOCAL-${Date.now()}`;
   const objective = parseArg("--objective") ?? "本地 dry-run 验证任务";
-  const trustedRef = parseArg("--trusted-ref") ?? "origin/main";
+  const baseBranch = parseArg("--base-branch") ?? "main";
   const dryRun = process.argv.includes("--dry-run");
+  const alreadyIsolated = process.argv.includes("--isolated");
+  const workBranch = `agent/${taskId.toLowerCase()}`;
+
+  // 默认自动创建独立克隆隔离工作区，防止 CLI 直接将主仓库 .git 挂载进容器
+  const repoDir =
+    dryRun || alreadyIsolated
+      ? sourceRepoDir
+      : prepareIsolatedSandboxClone({
+          sourceRepoDir,
+          cloneDir: join(sourceRepoDir, ".reddragon-local", "sandboxes", taskId),
+          baseBranch,
+          workBranch,
+        });
+  const trustedRef = parseArg("--trusted-ref") ?? (dryRun || alreadyIsolated ? "origin/main" : baseBranch);
   const baseSha = safeGit(repoDir, ["rev-parse", "HEAD"]).trim();
 
   const task: TaskInput = {
@@ -261,9 +312,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     },
     repo: {
       name: parseArg("--repo-name") ?? "yqg-agent/reddragon",
-      base_branch: "main",
+      base_branch: baseBranch,
       base_sha: baseSha,
-      work_branch: `agent/${taskId.toLowerCase()}`,
+      work_branch: workBranch,
     },
     estimated_risk_level: "L1",
     objective,
@@ -291,8 +342,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   runDispatch({
     repoDir,
     trustedRef,
-    dbPath: parseArg("--db-path") ?? join(repoDir, ".reddragon-local", "state.db"),
-    archiveRootDir: parseArg("--archive-dir") ?? join(repoDir, ".reddragon-local", "artifacts"),
+    dbPath: parseArg("--db-path") ?? join(sourceRepoDir, ".reddragon-local", "state.db"),
+    archiveRootDir:
+      parseArg("--archive-dir") ?? join(sourceRepoDir, ".reddragon-local", "artifacts"),
     adapterName: parseArg("--adapter") ?? "claude-code",
     dockerNetwork: parseArg("--network") ?? process.env.REDDRAGON_DOCKER_NETWORK,
     task,

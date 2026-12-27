@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { runDispatch } from "../src/entries/dispatch.js";
+import { existsSync } from "node:fs";
+import { prepareIsolatedSandboxClone, runDispatch } from "../src/entries/dispatch.js";
 import { SqliteStateStore } from "../src/store/sqlite-store.js";
 import type { EscalationCardPayload, TaskInput } from "../src/types.js";
 
@@ -217,5 +218,21 @@ describe("dispatch 端到端闭环联调测试", () => {
     assert.equal(outcome.finalState, "REJECTED");
     assert.equal(outcome.escalationTrigger, "CIRCUIT_BREAKER_TRIPPED");
     assert.equal(cards[0]?.trigger, "CIRCUIT_BREAKER_TRIPPED");
+  });
+
+  it("prepareIsolatedSandboxClone 创建独立 .git 目录并移除 origin 远端", () => {
+    const cloneDir = join(stateDir, "isolated-clone");
+    const clonedSha = prepareIsolatedSandboxClone({
+      sourceRepoDir: repoDir,
+      cloneDir,
+      baseBranch: "main",
+      workBranch: "agent/iso-1",
+    });
+    assert.equal(clonedSha, baseSha);
+    // 独立克隆中的 .git 应是目录而非指向宿主机路径的文件
+    assert.equal(existsSync(join(cloneDir, ".git", "HEAD")), true);
+    const remotes = git(cloneDir, ["remote"]);
+    assert.equal(remotes, "");
+    assert.equal(git(cloneDir, ["rev-parse", "--abbrev-ref", "HEAD"]), "agent/iso-1");
   });
 });
