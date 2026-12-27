@@ -49,6 +49,12 @@ git clone --no-hardlinks --branch main "$REPO_ROOT" "$WORKTREE_DIR" >/dev/null
 git -C "$WORKTREE_DIR" remote remove origin
 git -C "$WORKTREE_DIR" checkout -B "$WORK_BRANCH" >/dev/null
 
+# P0-1：skills/verify/run.sh 现已在容器内 Fail-Closed 执行，预先在隔离克隆中准备 orchestrator 依赖
+if [[ -f "${WORKTREE_DIR}/orchestrator/package-lock.json" ]]; then
+  echo "[pilot] 正在为隔离克隆准备 orchestrator/node_modules..."
+  (cd "${WORKTREE_DIR}/orchestrator" && npm ci --prefer-offline --ignore-scripts >/dev/null)
+fi
+
 # 容器内调用智谱 Anthropic 兼容端点（试跑专用，不写入仓库）
 export LLM_GATEWAY_URL="${ZHIPU_ANTHROPIC_BASE_URL:-https://open.bigmodel.cn/api/anthropic}"
 export LLM_TASK_TOKEN="${ZHIPU_API_KEY}"
@@ -61,6 +67,7 @@ echo "[pilot] 编码/评审: ${REDDRAGON_CODING_MODEL:-glm-5.3-flash} | 异构�
 
 (cd orchestrator && npx tsx src/entries/dispatch.ts \
   --repo-dir "$WORKTREE_DIR" \
+  --isolated \
   --trusted-ref "main" \
   --db-path "$DB_PATH" \
   --archive-dir "${REPO_ROOT}/.reddragon-local/artifacts" \
