@@ -3,6 +3,13 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  computeFilesSig,
+  formatCheckRunTitle,
+  GATE_EXIT_CODES,
+  writeGithubStepSummary,
+  type GateExitCode,
+} from "../hitl/github-pr-provider.js";
+import {
   evaluateRiskLevel,
   loadTrustedPolicy,
   loadTrustedSecurityPolicy,
@@ -121,6 +128,9 @@ export interface CiGateInput {
 
 export interface CiGateResult {
   passed: boolean;
+  exitCode: GateExitCode;
+  filesSig: string;
+  checkRunTitle: string;
   riskLevel: RiskLevel;
   postCheckOk: boolean;
   blockingSecurityFindings: ReviewFinding[];
@@ -128,6 +138,9 @@ export interface CiGateResult {
   observedViolations: string[];
   summaryMarkdown: string;
 }
+
+/** 有效变更行数超过此阈值时跳过 AI 评审并按 L2 阻断，防止超大 PR 拖垮容器与网关预算 */
+export const MAX_AI_REVIEW_DIFF_LINES = 20_000;
 
 /**
  * GitHub Actions 可信门禁核心逻辑（与 CLI 参数解析解耦，便于单测）：
@@ -159,14 +172,17 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
   const allSec = [...gitleaksFindings, ...semgrepFindings];
   const blockingSecurityFindings = allSec.filter((f) => f.severity === "Important");
 
+  const filesSig = computeFilesSig(postCheck.changedFiles.map((f) => f.path));
+  const diffTooLarge = postCheck.totalChangedLines > MAX_AI_REVIEW_DIFF_LINES;
+
   let blockingReviewFindings: ReviewFinding[] = [];
-  if (input.dualReview && postCheck.ok) {
+  if (input.dualReview && postCheck.ok && !diffTooLarge) {
     const report = await input.dualReview.engine.run({
       repoDir: input.prRepoDir,
       trustedRef: input.trustedRef,
       baseSha: input.baseSha,
       headSha: input.headSha,
-      riskLevel,
+      riskLevel: diffTooLarge ? "L2" : riskLevel,
       codingModelId: input.dualReview.codingModelId,
       changedFiles: postCheck.changedFiles.map((f) => f.path),
       policy,
@@ -179,18 +195,40 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
     );
   }
 
-  const passed =
-    postCheck.ok &&
-    blockingSecurityFindings.length === 0 &&
-    blockingReviewFindings.length === 0;
+  const effectiveRisk: RiskLevel = diffTooLarge ? "L2" : riskLevel;
+  const deterministicBlocked =
+    !postCheck.ok || blockingSecurityFindings.length > 0 || diffTooLarge;
+  const reviewBlocked = !deterministicBlocked && blockingReviewFindings.length > 0;
+  const passed = !deterministicBlocked && !reviewBlocked;
+
+  const exitCode: GateExitCode = deterministicBlocked
+    ? GATE_EXIT_CODES.BLOCKED_DETERMINISTIC
+    : reviewBlocked
+      ? GATE_EXIT_CODES.BLOCKED_REVIEW
+      : GATE_EXIT_CODES.PASS;
+  const checkRunTitle = formatCheckRunTitle(
+    deterministicBlocked
+      ? "[BLOCKED:DETERMINISTIC]"
+      : reviewBlocked
+        ? "[BLOCKED:REVIEW]"
+        : "[PASS]",
+    filesSig
+  );
+
   const summaryLines = [
-    `### RedDragon 可信门禁结果：${passed ? "PASS" : "BLOCKED"}`,
-    `- 风险等级：**${riskLevel}**（可信作者：${input.trustedAuthor ? "是" : "否"}）`,
+    `### RedDragon 可信门禁结果：${checkRunTitle}`,
+    `- 风险等级：**${effectiveRisk}**（可信作者：${input.trustedAuthor ? "是" : "否"}）`,
     `- 真实变更：${postCheck.changedFiles.length} 个文件 / ${postCheck.totalChangedLines} 行`,
     `- 宿主机后置校验：${postCheck.ok ? "通过" : `阻断 (${postCheck.violation})`}`,
     `- 确定性安全扫描：${blockingSecurityFindings.length} Important / ${allSec.length - blockingSecurityFindings.length} 其他`,
-    `- 双轨 AI 评审：${input.dualReview ? `${blockingReviewFindings.length} Important 阻断` : "未启用"}`,
+    `- 双轨 AI 评审：${diffTooLarge ? "超大 Diff 已跳过（DIFF_TOO_LARGE_FOR_AUTO_REVIEW）" : input.dualReview ? `${blockingReviewFindings.length} Important 阻断` : "未启用"}`,
   ];
+  if (diffTooLarge) {
+    summaryLines.push(
+      "",
+      `**超大 Diff 阻断**：有效变更 ${postCheck.totalChangedLines} 行超过自动评审上限 ${MAX_AI_REVIEW_DIFF_LINES} 行，风险已升为 L2，请拆小 PR 或人工评审。`
+    );
+  }
   if (postCheck.details.length > 0) {
     summaryLines.push("", "**阻断详情**：", ...postCheck.details.map((d) => `- ${d}`));
   }
@@ -216,14 +254,18 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
     );
   }
 
+  const summaryMarkdown = summaryLines.join("\n");
   return {
     passed,
-    riskLevel,
+    exitCode,
+    filesSig,
+    checkRunTitle,
+    riskLevel: effectiveRisk,
     postCheckOk: postCheck.ok,
     blockingSecurityFindings,
     blockingReviewFindings,
     observedViolations: postCheck.observedViolations,
-    summaryMarkdown: summaryLines.join("\n"),
+    summaryMarkdown,
   };
 }
 
@@ -312,13 +354,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     dualReview,
   })
     .then((result) => {
+      writeGithubStepSummary(result.summaryMarkdown);
       console.log(result.summaryMarkdown);
       if (!result.passed) {
-        process.exit(1);
+        process.exit(result.exitCode);
       }
     })
     .catch((err) => {
-      console.error("[ci-entry] 门禁执行失败 (Fail-Closed):", err instanceof Error ? err.message : err);
-      process.exit(1);
+      const msg = err instanceof Error ? err.message : String(err);
+      writeGithubStepSummary(`### RedDragon 可信门禁结果：[INFRA_ERROR]\n\n- 异常：${msg}`);
+      console.error("[ci-entry] 门禁执行失败 (Fail-Closed):", msg);
+      process.exit(GATE_EXIT_CODES.INFRA_ERROR);
     });
 }

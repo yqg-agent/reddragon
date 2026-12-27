@@ -1,6 +1,7 @@
 import { redactSecrets } from "../runner/redact.js";
 import type { SqliteStateStore } from "../store/sqlite-store.js";
-import type { EscalationCardPayload, HumanNotifier, RiskLevel } from "../types.js";
+import type { EscalationCardPayload, RiskLevel } from "../types.js";
+import type { HitlProvider } from "./provider.js";
 
 export interface FeishuAppConfig {
   appId: string;
@@ -39,7 +40,8 @@ const APPROVABLE_TRIGGERS = new Set(["APPROVAL_REQUIRED", "STAGE_CONFIRM_REQUIRE
  * 3. 严格同时校验 HTTP 2xx 与 JSON body 的 code === 0，避免静默失败；
  * 4. 卡片正文过脱敏过滤器，仅展示摘要与内网链接，严禁携带大段私有源码。
  */
-export class FeishuAppNotifier implements HumanNotifier {
+export class FeishuAppNotifier implements HitlProvider {
+  readonly name = "feishu" as const;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
@@ -51,6 +53,10 @@ export class FeishuAppNotifier implements HumanNotifier {
     this.timeoutMs = cfg.timeoutMs ?? 10_000;
     this.maxRetries = cfg.maxRetries ?? 2;
     this.fetchFn = cfg.fetchFn ?? fetch;
+  }
+
+  async notify(payload: EscalationCardPayload): Promise<void> {
+    await this.sendEscalationCard(payload);
   }
 
   async sendEscalationCard(payload: EscalationCardPayload): Promise<void> {
