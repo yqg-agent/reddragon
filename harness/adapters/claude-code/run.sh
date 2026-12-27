@@ -6,6 +6,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../_common.sh"
 
 rd_init_env
+# 将编排器注入的通用网关环境变量映射至 Claude Code 协议（下沉到适配器内部，不污染公共库）
+if [[ -n "${LLM_GATEWAY_URL:-}" && -z "${ANTHROPIC_BASE_URL:-}" ]]; then
+  export ANTHROPIC_BASE_URL="$LLM_GATEWAY_URL"
+fi
+if [[ -n "${LLM_TASK_TOKEN:-}" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
+  export ANTHROPIC_API_KEY="$LLM_TASK_TOKEN"
+fi
+if [[ -n "${LLM_MODEL_NAME:-}" && -z "${ANTHROPIC_MODEL:-}" ]]; then
+  export ANTHROPIC_MODEL="$LLM_MODEL_NAME"
+fi
+
 AGENT_RAW="${RD_ARTIFACTS_DIR}/agent_raw.json"
 AGENT_ERR="${RD_ARTIFACTS_DIR}/agent_stderr.log"
 

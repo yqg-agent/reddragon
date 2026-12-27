@@ -1,0 +1,35 @@
+# RedDragon 预设：public-cloud（开源默认）
+# 适用于标准 GitHub Actions ubuntu-latest + 任意 OpenAI/Anthropic 兼容公有云 API + github-pr 零设施审批
+schema_version: "1.0"
+name: "public-cloud"
+runner_mode: "github_hosted"
+runs_on: ["ubuntu-latest"]
+hitl_provider: "github-pr"
+require_squid_proxy: false
+
+floor:
+  model_policy_mode: "endpoint_and_prefix"
+  enforce_no_cross_border: false
+  require_heterogeneous_security_review: true
+  require_trusted_author_for_l0: true
+  block_test_file_deletion: true
+  protected_files:
+    - "CODEOWNERS"
+    - ".github/workflows/**"
+    - ".reddragon/**"
+    - "policies/**"
+    - "skills/verify/**"
+    - "AGENTS.md"
+    - "REVIEW.md"
+  gate_modes:
+    anti_tamper: "enforce"
+    reliability_checklist: "observe"
+    ai_bug_review: "observe"
+    ai_security_review: "enforce"
+    l0_auto_merge: "off"
+  allowed_endpoint_hosts:
+    - "api.openai.com"
+    - "api.anthropic.com"
+    - "api.deepseek.com"
+    - "open.bigmodel.cn"
+    - "dashscope.aliyuncs.com"

@@ -395,18 +395,122 @@ export function runHostPostCheck(params: {
   return { ok: true, details: [], warnings, changedFiles, totalChangedLines, observedViolations };
 }
 
+/** 根据前缀映射表解析模型所属厂商家族（用于 endpoint_and_prefix 模式异构校验） */
+export function resolveProviderFamilyByPrefix(
+  modelId: string,
+  prefixMap: Record<string, string[]> = {}
+): string | null {
+  const lower = modelId.toLowerCase();
+  for (const [family, prefixes] of Object.entries(prefixMap)) {
+    if (prefixes.some((p) => lower.startsWith(p.toLowerCase()))) {
+      return family;
+    }
+  }
+  return null;
+}
+
+/** 校验目标网关 URL 主机是否位于允许列表 */
+function isEndpointHostAllowed(endpointUrl: string | undefined, allowedHosts: string[]): boolean {
+  if (!endpointUrl) return false;
+  try {
+    const host = new URL(endpointUrl).hostname.toLowerCase();
+    return allowedHosts.some((allowed) => allowed.toLowerCase() === host);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 校验编码模型与安全语义评审模型是否同时满足：
- * 1. 模型位于白名单且驻留层级符合当前仓库策略（开启 enforce_no_cross_border 时仅允许 on_prem/cn_compliant；
- *    使用 global_zdr 时必须显式声明 zero_data_retention === true）；
+ * 1. 按 model_policy.mode（默认 strict_id）校验准入边界：
+ *    - strict_id：逐模型精确匹配 allowed_models + 数据驻留层级 + ZDR；
+ *    - endpoint_and_prefix：锁定可信出口域名（如传入端点），允许前缀匹配并强制异构厂商家族；
+ *    - loopback_only：仅放行本机回环端点，禁止任何公网外连；
  * 2. 异构要求下属于不同厂商家族（provider_family）。
  */
 export function validateCompliantHeterogeneousPair(params: {
   codingModelId: string;
   securityModelId: string;
   securityPolicy: SecurityPolicyConfig;
-}): { ok: boolean; reason?: string } {
-  const { codingModelId, securityModelId, securityPolicy } = params;
+  codingEndpointUrl?: string;
+  securityEndpointUrl?: string;
+}): { ok: boolean; reason?: string; warning?: string } {
+  const {
+    codingModelId,
+    securityModelId,
+    securityPolicy,
+    codingEndpointUrl,
+    securityEndpointUrl,
+  } = params;
+
+  const mode = securityPolicy.model_policy?.mode ?? "strict_id";
+
+  if (mode === "loopback_only") {
+    const loopbackHosts = securityPolicy.model_policy?.loopback_hosts ?? [
+      "127.0.0.1",
+      "localhost",
+      "host.docker.internal",
+    ];
+    for (const [label, url] of [
+      ["编码模型", codingEndpointUrl],
+      ["安全评审模型", securityEndpointUrl],
+    ] as const) {
+      if (url && !isEndpointHostAllowed(url, loopbackHosts)) {
+        return {
+          ok: false,
+          reason: `${label}在 loopback_only 模式下禁止连接非回环地址: ${url}`,
+        };
+      }
+    }
+    const prefixMap = securityPolicy.model_policy?.provider_family_prefixes ?? {};
+    const cFam = resolveProviderFamilyByPrefix(codingModelId, prefixMap);
+    const sFam = resolveProviderFamilyByPrefix(securityModelId, prefixMap);
+    if (codingModelId === securityModelId || (cFam && sFam && cFam === sFam)) {
+      return {
+        ok: true,
+        warning: `loopback_only 模式下编码与安全评审同属家族/模型（${codingModelId} / ${securityModelId}），建议条件允许时使用异构模型。`,
+      };
+    }
+    return { ok: true };
+  }
+
+  if (mode === "endpoint_and_prefix") {
+    const allowedHosts = securityPolicy.model_policy?.allowed_endpoint_hosts ?? [];
+    for (const [label, url] of [
+      ["编码模型", codingEndpointUrl],
+      ["安全评审模型", securityEndpointUrl],
+    ] as const) {
+      if (url && !isEndpointHostAllowed(url, allowedHosts)) {
+        return {
+          ok: false,
+          reason: `${label}端点域名未在 allowed_endpoint_hosts 白名单内: ${url}`,
+        };
+      }
+    }
+    const prefixMap = securityPolicy.model_policy?.provider_family_prefixes ?? {};
+    const codingFamily =
+      securityPolicy.allowed_models.find((m) => m.id === codingModelId)?.provider_family ??
+      resolveProviderFamilyByPrefix(codingModelId, prefixMap);
+    const securityFamily =
+      securityPolicy.allowed_models.find((m) => m.id === securityModelId)?.provider_family ??
+      resolveProviderFamilyByPrefix(securityModelId, prefixMap);
+
+    if (!codingFamily) {
+      return { ok: false, reason: `编码模型未匹配任何已知厂商前缀或白名单: ${codingModelId}` };
+    }
+    if (!securityFamily) {
+      return { ok: false, reason: `安全评审模型未匹配任何已知厂商前缀或白名单: ${securityModelId}` };
+    }
+    if (codingFamily === securityFamily) {
+      return {
+        ok: false,
+        reason: `异构模型校验失败：编码与安全评审同属厂商家族 ${codingFamily}`,
+      };
+    }
+    return { ok: true };
+  }
+
+  // 默认 strict_id：逐模型 ID 精确白名单校验（最严基线）
   const codingEntry = securityPolicy.allowed_models.find((m) => m.id === codingModelId);
   const securityEntry = securityPolicy.allowed_models.find((m) => m.id === securityModelId);
 

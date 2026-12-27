@@ -90,3 +90,28 @@ trigger_auth:
   allowed_author_associations: ["OWNER", "MEMBER", "COLLABORATOR"]
   max_concurrent_tasks_per_repo: 3
   daily_budget_usd: 100.0
+
+# 分层模型准入模式：
+# - strict_id：逐模型 ID 精确匹配 allowed_models（企业内网最严基线）
+# - endpoint_and_prefix：锁定可信出口域名，允许切换命中前缀的模型并按前缀校验异构厂商家族（公有云开源推荐）
+# - loopback_only：仅放行本机回环地址，允许任意本地 Ollama/oMLX/vLLM 模型名
+model_policy:
+  mode: "strict_id"
+  allowed_endpoint_hosts:
+    - "api.openai.com"
+    - "api.anthropic.com"
+    - "api.deepseek.com"
+    - "open.bigmodel.cn"
+    - "dashscope.aliyuncs.com"
+  provider_family_prefixes:
+    openai: ["gpt-", "o1-", "o3-", "o4-"]
+    anthropic: ["claude-"]
+    deepseek: ["deepseek-"]
+    zhipu: ["glm-"]
+    qwen: ["qwen"]
+    google: ["gemini-"]
+    kimi: ["kimi-"]
+  loopback_hosts:
+    - "127.0.0.1"
+    - "localhost"
+    - "host.docker.internal"

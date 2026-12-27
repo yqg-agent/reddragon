@@ -1,0 +1,30 @@
+# RedDragon 预设：airgapped-enterprise（企业内网）
+# 适用于自托管 Runner + Squid 白名单正向代理 + 强制数据不出境 + 逐模型 ID 锁死 + 飞书双向卡片
+schema_version: "1.0"
+name: "airgapped-enterprise"
+runner_mode: "self_hosted"
+runs_on: ["self-hosted", "linux"]
+hitl_provider: "feishu"
+require_squid_proxy: true
+
+floor:
+  model_policy_mode: "strict_id"
+  enforce_no_cross_border: true
+  require_heterogeneous_security_review: true
+  require_trusted_author_for_l0: true
+  block_test_file_deletion: true
+  protected_files:
+    - "CODEOWNERS"
+    - ".github/workflows/**"
+    - ".reddragon/**"
+    - "policies/**"
+    - "skills/verify/**"
+    - "AGENTS.md"
+    - "REVIEW.md"
+    - "harness/sandbox/squid-egress-proxy.conf"
+  gate_modes:
+    anti_tamper: "enforce"
+    reliability_checklist: "enforce"
+    ai_bug_review: "enforce"
+    ai_security_review: "enforce"
+    l0_auto_merge: "off"

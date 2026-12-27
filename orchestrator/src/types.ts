@@ -11,6 +11,60 @@ export type TaskMode = "IMPLEMENT" | "LOCAL_FIX" | "REVIEW_FIX";
 
 export type ResidencyTier = "on_prem" | "cn_compliant" | "global_zdr";
 
+export type PresetName = "public-cloud" | "local-solo" | "airgapped-enterprise";
+
+export type ModelPolicyMode = "strict_id" | "endpoint_and_prefix" | "loopback_only";
+
+export interface ModelPolicyConfig {
+  /** 模型准入模式：企业逐 ID 锁死 / 公有云域名+前缀 / 本机回环 */
+  mode: ModelPolicyMode;
+  allowed_endpoint_hosts?: string[];
+  provider_family_prefixes?: Record<string, string[]>;
+  loopback_hosts?: string[];
+}
+
+export interface RedDragonConfig {
+  schema_version: string;
+  preset: PresetName;
+  hitl?: {
+    provider: "github-pr" | "feishu" | "cli";
+    approvers_file?: string;
+  };
+  models?: {
+    coding?: string;
+    bug_scanner?: string;
+    voter?: string;
+    security_reviewer?: string;
+  };
+  gateway?: {
+    default_base_url?: string;
+    routes?: Record<
+      string,
+      {
+        protocol?: "openai" | "anthropic";
+        base_url: string;
+        api_key_env?: string;
+      }
+    >;
+  };
+  sandbox?: {
+    network?: string;
+    cpus?: string;
+    memory?: string;
+    pids_limit?: number;
+  };
+}
+
+export interface ApproversConfig {
+  schema_version: string;
+  mode: "team" | "solo";
+  roles: Record<string, string[]>;
+  solo_policy?: {
+    maintainer: string;
+    allow_l2_single_human_confirm: boolean;
+  };
+}
+
 export type WorkflowState =
   | "INTAKE"
   | "QUEUED"
@@ -192,6 +246,8 @@ export interface SecurityPolicyConfig {
     allow_post_only_to: string[];
   };
   allowed_models: AllowedModelEntry[];
+  /** 可选：分层模型准入策略（未配置时回退至最严 strict_id 模式） */
+  model_policy?: ModelPolicyConfig;
   scanner_mapping: {
     gitleaks: { default: "Important" | "Nit" | "Pre-existing" };
     semgrep: {

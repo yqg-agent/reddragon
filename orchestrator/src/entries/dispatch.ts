@@ -1,12 +1,14 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import YAML from "yaml";
 import {
   collectChangedFiles,
   loadTrustedPolicy,
   loadTrustedSecurityPolicy,
   safeGit,
 } from "../policy/trusted-policy.js";
+import type { RedDragonConfig } from "../types.js";
 import {
   DualReviewEngine,
   type LlmReviewClient,
@@ -276,6 +278,30 @@ function parseArg(name: string): string | undefined {
   return process.argv[idx + 1];
 }
 
+function loadOptionalRepoConfig(repoDir: string, trustedRef: string): RedDragonConfig | null {
+  try {
+    const raw = safeGit(repoDir, ["show", `${trustedRef}:.reddragon/config.yaml`]);
+    return YAML.parse(raw) as RedDragonConfig;
+  } catch {
+    const localFile = join(repoDir, ".reddragon", "config.yaml");
+    if (existsSync(localFile)) {
+      return YAML.parse(readFileSync(localFile, "utf-8")) as RedDragonConfig;
+    }
+    return null;
+  }
+}
+
+function inferRepoName(sourceRepoDir: string): string {
+  try {
+    const url = safeGit(sourceRepoDir, ["remote", "get-url", "origin"]).trim();
+    const match = url.match(/[:/]([^/]+\/[^/]+?)(?:\.git)?$/);
+    if (match?.[1]) return match[1];
+  } catch {
+    // 无远端时回退至目录名，避免硬编码特定仓库
+  }
+  return basename(resolve(sourceRepoDir));
+}
+
 // 命令行直接执行入口（使用 pathToFileURL 兼容含空格路径）
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const sourceRepoDir = parseArg("--repo-dir") ?? process.cwd();
@@ -298,6 +324,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         });
   const trustedRef = parseArg("--trusted-ref") ?? (dryRun || alreadyIsolated ? "origin/main" : baseBranch);
   const baseSha = safeGit(repoDir, ["rev-parse", "HEAD"]).trim();
+  const repoConfig = loadOptionalRepoConfig(repoDir, trustedRef);
 
   const task: TaskInput = {
     schema_version: "2.0",
@@ -311,7 +338,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       source_ref: "dispatch-cli",
     },
     repo: {
-      name: parseArg("--repo-name") ?? "yqg-agent/reddragon",
+      name: parseArg("--repo-name") ?? process.env.REDDRAGON_REPO_NAME ?? inferRepoName(sourceRepoDir),
       base_branch: baseBranch,
       base_sha: baseSha,
       work_branch: workBranch,
@@ -333,11 +360,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     budgets: { max_wall_time_sec: 1800, max_turns: 40, max_cost_usd: 5.0 },
   };
 
-  const codingModel = process.env.REDDRAGON_CODING_MODEL ?? "glm-5.3-flash";
-  const bugModel = process.env.REDDRAGON_BUG_MODEL ?? "glm-5.3-flash";
-  const voterModel = process.env.REDDRAGON_VOTER_MODEL ?? "glm-5.3-flash";
-  const securityModel = process.env.REDDRAGON_SECURITY_MODEL ?? "qwen4-free";
-  const hasRealGateway = !dryRun && Boolean(process.env.ZHIPU_API_KEY || process.env.LLM_API_KEY);
+  // 优先读取受保护主干 .reddragon/config.yaml 与通用环境变量，消除源码中个人/私网硬编码
+  const codingModel =
+    process.env.REDDRAGON_CODING_MODEL ?? repoConfig?.models?.coding ?? "";
+  const bugModel =
+    process.env.REDDRAGON_BUG_MODEL ?? repoConfig?.models?.bug_scanner ?? codingModel;
+  const voterModel =
+    process.env.REDDRAGON_VOTER_MODEL ?? repoConfig?.models?.voter ?? codingModel;
+  const securityModel =
+    process.env.REDDRAGON_SECURITY_MODEL ?? repoConfig?.models?.security_reviewer ?? "";
+
+  const configRoutes: Record<string, ModelEndpointRoute> = {};
+  for (const [modelId, route] of Object.entries(repoConfig?.gateway?.routes ?? {})) {
+    configRoutes[modelId] = {
+      baseUrl: route.base_url,
+      apiKeyEnv: route.api_key_env,
+    };
+  }
+  const gatewayBaseUrl =
+    process.env.LLM_GATEWAY_URL ?? repoConfig?.gateway?.default_base_url;
+  const hasRealGateway =
+    !dryRun && Boolean(gatewayBaseUrl || process.env.LLM_API_KEY || Object.keys(configRoutes).length > 0);
 
   runDispatch({
     repoDir,
@@ -346,25 +389,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     archiveRootDir:
       parseArg("--archive-dir") ?? join(sourceRepoDir, ".reddragon-local", "artifacts"),
     adapterName: parseArg("--adapter") ?? "claude-code",
-    dockerNetwork: parseArg("--network") ?? process.env.REDDRAGON_DOCKER_NETWORK,
+    dockerNetwork: parseArg("--network") ?? process.env.REDDRAGON_DOCKER_NETWORK ?? repoConfig?.sandbox?.network,
     task,
     dryRun,
     gateway: hasRealGateway
       ? {
-          baseUrl: process.env.LLM_GATEWAY_URL ?? "http://reddragon-llm-gateway:8080",
+          baseUrl: gatewayBaseUrl ?? "",
           apiKey: process.env.LLM_API_KEY,
           ephemeralTaskToken: process.env.LLM_TASK_TOKEN,
-          routes: {
-            "glm-5.3-flash": {
-              baseUrl:
-                process.env.ZHIPU_OPENAI_BASE_URL ?? "https://open.bigmodel.cn/api/coding/paas/v4",
-              apiKeyEnv: "ZHIPU_API_KEY",
-            },
-            "qwen4-free": {
-              baseUrl: process.env.OMLX_BASE_URL ?? "http://127.0.0.1:8008",
-              apiKeyEnv: "OMLX_API_KEY",
-            },
-          },
+          routes: Object.keys(configRoutes).length > 0 ? configRoutes : undefined,
         }
       : undefined,
     models: {

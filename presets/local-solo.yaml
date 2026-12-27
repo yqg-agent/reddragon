@@ -1,0 +1,33 @@
+# RedDragon 预设：local-solo（本机个人开发）
+# 适用于本机 Docker / Podman + 本地 Ollama / oMLX / vLLM 回环推理服务
+schema_version: "1.0"
+name: "local-solo"
+runner_mode: "local"
+runs_on: ["self-hosted", "linux"]
+hitl_provider: "github-pr"
+require_squid_proxy: false
+
+floor:
+  model_policy_mode: "loopback_only"
+  enforce_no_cross_border: true
+  require_heterogeneous_security_review: false
+  require_trusted_author_for_l0: true
+  block_test_file_deletion: true
+  protected_files:
+    - "CODEOWNERS"
+    - ".github/workflows/**"
+    - ".reddragon/**"
+    - "policies/**"
+    - "skills/verify/**"
+    - "AGENTS.md"
+    - "REVIEW.md"
+  gate_modes:
+    anti_tamper: "enforce"
+    reliability_checklist: "observe"
+    ai_bug_review: "observe"
+    ai_security_review: "observe"
+    l0_auto_merge: "off"
+  loopback_hosts:
+    - "127.0.0.1"
+    - "localhost"
+    - "host.docker.internal"

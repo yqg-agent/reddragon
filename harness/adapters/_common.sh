@@ -17,17 +17,6 @@ rd_init_env() {
   export DISABLE_TELEMETRY=1
   export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 
-  # 将编排器注入的通用网关变量映射给 Claude Code CLI（不打印任何凭证值）
-  if [[ -n "${LLM_GATEWAY_URL:-}" && -z "${ANTHROPIC_BASE_URL:-}" ]]; then
-    export ANTHROPIC_BASE_URL="$LLM_GATEWAY_URL"
-  fi
-  if [[ -n "${LLM_TASK_TOKEN:-}" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
-    export ANTHROPIC_API_KEY="$LLM_TASK_TOKEN"
-  fi
-  if [[ -n "${LLM_MODEL_NAME:-}" && -z "${ANTHROPIC_MODEL:-}" ]]; then
-    export ANTHROPIC_MODEL="$LLM_MODEL_NAME"
-  fi
-
   git config --global --add safe.directory "$RD_REPO_DIR"
   git config user.name "reddragon-sandbox"
   git config user.email "sandbox@reddragon.invalid"
