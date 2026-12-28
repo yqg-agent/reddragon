@@ -13,8 +13,8 @@ jobs:
   # Job 1: PR 双工作区隔离门禁（严禁执行 PR 分支内的编排脚本或策略）
   pr-gate:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    # 因数据不出境与私有化 LLM 网关要求，生产环境请使用企业内网 Self-Hosted Runner
-    runs-on: [self-hosted, linux]
+    # 默认使用 GitHub 托管 ubuntu-latest（public-cloud 预设）；企业内网强制不出境时可切换为 [self-hosted, linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -34,6 +34,28 @@ jobs:
           ref: ${{ github.base_ref }}
           path: .reddragon-trusted
           persist-credentials: false
+
+      - name: 2.1 安装 Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: 2.2 安装固定版本安全扫描器（Gitleaks SHA-256 校验 + Semgrep 离线运行）
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.24.2"
+          GITLEAKS_SHA256="fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"
+          if ! command -v gitleaks >/dev/null 2>&1; then
+            curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o "${RUNNER_TEMP}/gitleaks.tgz"
+            echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/gitleaks.tgz" | sha256sum -c -
+            sudo tar -xzf "${RUNNER_TEMP}/gitleaks.tgz" -C /usr/local/bin gitleaks
+            rm -f "${RUNNER_TEMP}/gitleaks.tgz"
+          fi
+          if ! command -v semgrep >/dev/null 2>&1; then
+            python3 -m venv "${RUNNER_TEMP}/semgrep-venv"
+            "${RUNNER_TEMP}/semgrep-venv/bin/pip" install --no-cache-dir "semgrep==1.106.0"
+            echo "${RUNNER_TEMP}/semgrep-venv/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: 3. 确定性密钥扫描（Gitleaks - Fail-Closed）
         run: |
@@ -113,7 +135,7 @@ jobs:
   # Job 3: Issue 标签派发（校验贴标签者 sender 的协作者权限，允许维护者给外部社区 Issue 打标）
   issue-auto-dispatch:
     if: github.event_name == 'issues' && github.event.label.name == 'reddragon:auto'
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
