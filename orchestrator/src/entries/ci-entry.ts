@@ -116,6 +116,8 @@ export interface CiGateInput {
   trustedRef: string;
   baseSha: string;
   headSha: string;
+  /** PR 源分支名（用于识别 agent/* 自动分支，严禁其绕过受保护路径硬阻断） */
+  headRef?: string;
   trustedAuthor: boolean;
   gitleaksReportPath?: string;
   semgrepReportPath?: string;
@@ -133,6 +135,7 @@ export interface CiGateResult {
   checkRunTitle: string;
   riskLevel: RiskLevel;
   postCheckOk: boolean;
+  protectedPathsTouched: string[];
   blockingSecurityFindings: ReviewFinding[];
   blockingReviewFindings: ReviewFinding[];
   observedViolations: string[];
@@ -152,12 +155,18 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
   const policy = loadTrustedPolicy(input.trustedRepoDir, input.trustedRef);
   const securityPolicy = loadTrustedSecurityPolicy(input.trustedRepoDir, input.trustedRef);
 
+  // 仅允许人类维护者（trustedAuthor=true）且非 agent/* 自动分支在修改受保护路径时升为 L2 + CODEOWNER 审批；
+  // Agent 自动分支与非可信作者触碰受保护路径一律维持硬阻断（exit 10）。
+  const isAgentBranch = Boolean(input.headRef && input.headRef.startsWith("agent/"));
+  const allowProtectedForMaintainer = input.trustedAuthor && !isAgentBranch;
+
   const postCheck = runHostPostCheck({
     repoDir: input.prRepoDir,
     baseSha: input.baseSha,
     headSha: input.headSha,
     forbiddenPaths: [],
     policy,
+    allowProtectedPathsForMaintainer: allowProtectedForMaintainer,
   });
 
   const riskLevel = evaluateRiskLevel(
@@ -195,7 +204,8 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
     );
   }
 
-  const effectiveRisk: RiskLevel = diffTooLarge ? "L2" : riskLevel;
+  const effectiveRisk: RiskLevel =
+    diffTooLarge || postCheck.protectedPathsTouched.length > 0 ? "L2" : riskLevel;
   const deterministicBlocked =
     !postCheck.ok || blockingSecurityFindings.length > 0 || diffTooLarge;
   const reviewBlocked = !deterministicBlocked && blockingReviewFindings.length > 0;
@@ -227,6 +237,13 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
     summaryLines.push(
       "",
       `**超大 Diff 阻断**：有效变更 ${postCheck.totalChangedLines} 行超过自动评审上限 ${MAX_AI_REVIEW_DIFF_LINES} 行，风险已升为 L2，请拆小 PR 或人工评审。`
+    );
+  }
+  if (postCheck.protectedPathsTouched.length > 0) {
+    summaryLines.push(
+      "",
+      "> **[受保护路径变更警告]** 本 PR 由维护者发起并触碰以下受保护路径，已强制升为 **L2**，请 CODEOWNER 逐条审阅后合入：",
+      ...postCheck.protectedPathsTouched.map((p) => `> - \`${p}\``)
     );
   }
   if (postCheck.details.length > 0) {
@@ -262,6 +279,7 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
     checkRunTitle,
     riskLevel: effectiveRisk,
     postCheckOk: postCheck.ok,
+    protectedPathsTouched: postCheck.protectedPathsTouched,
     blockingSecurityFindings,
     blockingReviewFindings,
     observedViolations: postCheck.observedViolations,
@@ -348,6 +366,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     trustedRef,
     baseSha,
     headSha,
+    headRef: parseArg("--head-ref"),
     trustedAuthor: parseArg("--trusted-author") === "true",
     gitleaksReportPath: parseArg("--gitleaks-report"),
     semgrepReportPath: parseArg("--semgrep-report"),

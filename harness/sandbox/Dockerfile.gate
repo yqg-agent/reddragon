@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks \
   && rm -f /tmp/gitleaks.tgz \
   && python3 -m venv /opt/semgrep-venv \
-  && /opt/semgrep-venv/bin/pip install --no-cache-dir "semgrep==${SEMGREP_VERSION}" \
+  && /opt/semgrep-venv/bin/pip install --no-cache-dir "setuptools<81" "semgrep==${SEMGREP_VERSION}" \
   && ln -s /opt/semgrep-venv/bin/semgrep /usr/local/bin/semgrep
 
 WORKDIR /opt/reddragon
