@@ -58,7 +58,7 @@ jobs:
           fi
           if ! command -v semgrep >/dev/null 2>&1; then
             python -m venv "${RUNNER_TEMP}/semgrep-venv"
-            "${RUNNER_TEMP}/semgrep-venv/bin/pip" install --no-cache-dir "semgrep==1.106.0"
+            "${RUNNER_TEMP}/semgrep-venv/bin/pip" install --no-cache-dir "setuptools<81" "semgrep==1.106.0"
             echo "${RUNNER_TEMP}/semgrep-venv/bin" >> "$GITHUB_PATH"
           fi
 
