@@ -147,7 +147,7 @@ jobs:
                 --report-format=json --report-path=/work/io/gitleaks.json || GL=$?
               if [[ "$GL" -ne 0 && "$GL" -ne 1 ]]; then exit 40; fi
 
-              semgrep scan --offline --metrics=off \
+              semgrep scan --metrics=off \
                 --max-target-bytes=1000000 --timeout=30 --max-memory=1024 \
                 --json --output=/work/io/semgrep.json \
                 --config=/work/policy/policies/semgrep /work/pr

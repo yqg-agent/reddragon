@@ -51,6 +51,7 @@ const TRUSTED_POLICY_FILES = [
   "policies/security-policy.yaml",
   "policies/reliability-checklist.yaml",
   ".reddragon/toolchain.yaml",
+  "harness/prompt-audit/lint-agents.mjs",
   "skills/verify/run.sh",
 ];
 
