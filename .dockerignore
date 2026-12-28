@@ -1,0 +1,23 @@
+# 排除本地运行时数据、依赖缓存、敏感凭证与文档无关目录，瘦身 Docker build context
+.git/
+.github/
+.reddragon-local/
+**/node_modules/
+node_modules/
+orchestrator/dist/
+orchestrator/bundled-assets/
+orchestrator/README.md
+orchestrator/LICENSE
+evals/
+doc/
+coverage/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.DS_Store
+*.log

@@ -207,6 +207,51 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.ok(res.summaryMarkdown.includes("PASS"));
   });
 
+  it("维护者非 agent/* PR 触碰受保护路径升 L2 并置顶告警；agent/* 与非可信作者维持硬阻断", async () => {
+    const protSha = commitFile(prDir, "policies/risk-policy.yaml", "schema_version: '2.1'\n", "modify policy");
+
+    // 1. 维护者人工分支 -> 强制升 L2 + 置顶警告，交由 CODEOWNER 审批（passed=true）
+    const maintainerRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha: protSha,
+      headRef: "feat/update-workflow",
+      trustedAuthor: true,
+    });
+    assert.equal(maintainerRes.passed, true);
+    assert.equal(maintainerRes.riskLevel, "L2");
+    assert.equal(maintainerRes.protectedPathsTouched.length, 1);
+    assert.ok(maintainerRes.summaryMarkdown.includes("受保护路径变更警告"));
+
+    // 2. agent/* 自动分支 -> 即使 trustedAuthor=true 也依然硬阻断（exit 10）
+    const agentRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha: protSha,
+      headRef: "agent/task-123",
+      trustedAuthor: true,
+    });
+    assert.equal(agentRes.passed, false);
+    assert.equal(agentRes.exitCode, 10);
+
+    // 3. 非可信作者 -> 依然硬阻断（exit 10）
+    const untrustedRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha: protSha,
+      headRef: "feat/update-workflow",
+      trustedAuthor: false,
+    });
+    assert.equal(untrustedRes.passed, false);
+    assert.equal(untrustedRes.exitCode, 10);
+  });
+
   it("buildCiDualReviewFromEnv 在未配置凭证时跳过，配置后自动构造双轨评审引擎", () => {
     const mockPolicy = {
       schema_version: "2.1",

@@ -215,12 +215,17 @@ export interface HostPostCheckOutcome {
   totalChangedLines: number;
   /** 若门禁处于 observe 模式，记录本应拦截的问题但 ok 保持 true */
   observedViolations: string[];
+  /** 维护者人工 PR 触碰的受保护路径（需强制升为 L2 并由 CODEOWNER 审批） */
+  protectedPathsTouched: string[];
 }
 
 /**
  * 宿主机侧不可绕过的后置校验：
- * 1. 历史祖先完整性（防 reset/rebase）
- * 2. 禁止修改/删除受保护路径（三点 Diff + --no-renames）
+ * 1. 历史祖先完整性（防 reset/rebase，永远硬阻断）
+ * 2. 禁止修改/删除任务级 forbiddenPaths 与主干受保护路径（三点 Diff + --no-renames）
+ *    - 默认（包括全部 Agent 沙箱与 agent/* 分支）触碰受保护路径一律硬阻断；
+ *    - 仅当显式传入 allowProtectedPathsForMaintainer=true（人类维护者非 agent/* PR）时，
+ *      将受保护路径记录至 protectedPathsTouched 交由调用方强制升为 L2 + CODEOWNER 审批。
  * 3. 双层防作弊：新增跳过标记 + 测试文件删除 + 测试断言净减少 + 动态基线对比
  */
 export function runHostPostCheck(params: {
@@ -231,11 +236,22 @@ export function runHostPostCheck(params: {
   policy: RiskPolicyConfig;
   baselineTests?: NormalizedTestSummary;
   currentTests?: NormalizedTestSummary;
+  /** 仅限人类维护者非 agent/* PR 使用：受保护路径不硬阻断，改升 L2 + 显著告警交 CODEOWNER 审 */
+  allowProtectedPathsForMaintainer?: boolean;
 }): HostPostCheckOutcome {
-  const { repoDir, baseSha, headSha, forbiddenPaths, policy, baselineTests, currentTests } =
-    params;
+  const {
+    repoDir,
+    baseSha,
+    headSha,
+    forbiddenPaths,
+    policy,
+    baselineTests,
+    currentTests,
+    allowProtectedPathsForMaintainer = false,
+  } = params;
   const warnings: string[] = [];
   const observedViolations: string[] = [];
+  const protectedPathsTouched: string[] = [];
 
   // 1. 禁止改写历史
   if (!verifyIsAncestor(repoDir, baseSha, headSha)) {
@@ -247,37 +263,69 @@ export function runHostPostCheck(params: {
       changedFiles: [],
       totalChangedLines: 0,
       observedViolations,
+      protectedPathsTouched,
     };
   }
 
   const changedFiles = collectChangedFiles(repoDir, baseSha, headSha);
   const totalChangedLines = countDiffLines(repoDir, baseSha, headSha);
 
-  // 2. 受保护/禁止路径校验（安全红线不受 observe 放宽，始终强制阻断）
-  const allForbidden = new Set([
-    ...forbiddenPaths,
-    ...policy.trusted_policy_origin.protected_files,
-  ]);
-  const violatedFiles = changedFiles.filter((entry) =>
-    Array.from(allForbidden).some((pattern) => minimatch(entry.path, pattern, { dot: true }))
+  // 2a. 任务级显式禁改路径：任何身份均硬阻断
+  const explicitForbidden = changedFiles.filter((entry) =>
+    forbiddenPaths.some((pattern) => minimatch(entry.path, pattern, { dot: true }))
   );
-  if (violatedFiles.length > 0) {
+  if (explicitForbidden.length > 0) {
     return {
       ok: false,
       violation: "FORBIDDEN_PATH_TOUCHED",
-      details: violatedFiles.map(
-        (entry) => `触碰受保护/禁止修改路径 (${entry.status}): ${entry.path}`
+      details: explicitForbidden.map(
+        (entry) => `触碰任务禁止修改路径 (${entry.status}): ${entry.path}`
       ),
       warnings,
       changedFiles,
       totalChangedLines,
       observedViolations,
+      protectedPathsTouched,
     };
+  }
+
+  // 2b. 受保护路径校验：Agent / 非可信作者一律硬阻断；人类维护者 PR 转 L2 + CODEOWNER 守门
+  const protectedPatterns = policy.trusted_policy_origin.protected_files;
+  const touchedProtected = changedFiles.filter((entry) =>
+    protectedPatterns.some((pattern) => minimatch(entry.path, pattern, { dot: true }))
+  );
+  if (touchedProtected.length > 0) {
+    if (!allowProtectedPathsForMaintainer) {
+      return {
+        ok: false,
+        violation: "FORBIDDEN_PATH_TOUCHED",
+        details: touchedProtected.map(
+          (entry) => `触碰受保护/禁止修改路径 (${entry.status}): ${entry.path}`
+        ),
+        warnings,
+        changedFiles,
+        totalChangedLines,
+        observedViolations,
+        protectedPathsTouched,
+      };
+    }
+    protectedPathsTouched.push(...touchedProtected.map((e) => `${e.status}: ${e.path}`));
+    warnings.push(
+      `本 PR 修改了 ${touchedProtected.length} 个受保护路径，已强制升为 L2，须由 CODEOWNER 审批合入。`
+    );
   }
 
   // 3. 防作弊校验（支持 off / observe / enforce 三态）
   if (policy.gate_modes.anti_tamper === "off") {
-    return { ok: true, details: [], warnings, changedFiles, totalChangedLines, observedViolations };
+    return {
+      ok: true,
+      details: [],
+      warnings,
+      changedFiles,
+      totalChangedLines,
+      observedViolations,
+      protectedPathsTouched,
+    };
   }
 
   const tamperHits: string[] = [];
@@ -379,6 +427,7 @@ export function runHostPostCheck(params: {
         changedFiles,
         totalChangedLines,
         observedViolations,
+        protectedPathsTouched,
       };
     }
     return {
@@ -389,10 +438,19 @@ export function runHostPostCheck(params: {
       changedFiles,
       totalChangedLines,
       observedViolations,
+      protectedPathsTouched,
     };
   }
 
-  return { ok: true, details: [], warnings, changedFiles, totalChangedLines, observedViolations };
+  return {
+    ok: true,
+    details: [],
+    warnings,
+    changedFiles,
+    totalChangedLines,
+    observedViolations,
+    protectedPathsTouched,
+  };
 }
 
 /** 根据前缀映射表解析模型所属厂商家族（用于 endpoint_and_prefix 模式异构校验） */

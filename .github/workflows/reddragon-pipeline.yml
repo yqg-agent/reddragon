@@ -107,12 +107,13 @@ jobs:
           TRUSTED_WORKSPACE: ${{ github.workspace }}/.reddragon-trusted
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           GITLEAKS_REPORT: ${{ runner.temp }}/rd-reports/gitleaks.json
           SEMGREP_REPORT: ${{ runner.temp }}/rd-reports/semgrep.json
           AUTHOR_ASSOC: ${{ github.event.pull_request.author_association }}
         run: |
           TRUSTED_AUTHOR="false"
-          if [[ "$AUTHOR_ASSOC" == "OWNER" || "$AUTHOR_ASSOC" == "MEMBER" ]]; then
+          if [[ "$AUTHOR_ASSOC" == "OWNER" || "$AUTHOR_ASSOC" == "MEMBER" || "$AUTHOR_ASSOC" == "COLLABORATOR" ]]; then
             TRUSTED_AUTHOR="true"
           fi
           npm ci --ignore-scripts
@@ -122,6 +123,7 @@ jobs:
             --trusted-ref "HEAD" \
             --base-sha "$BASE_SHA" \
             --head-sha "$HEAD_SHA" \
+            --head-ref "$HEAD_REF" \
             --trusted-author "$TRUSTED_AUTHOR" \
             --gitleaks-report "$GITLEAKS_REPORT" \
             --semgrep-report "$SEMGREP_REPORT"
