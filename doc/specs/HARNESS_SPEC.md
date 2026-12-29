@@ -1,7 +1,7 @@
 # RedDragon Agent 无关执行器与沙箱规范（HARNESS_SPEC）
 
-> **版本**：v2.2（已更新：技术栈自适应 · GitHub Actions · 白名单/ZDR 受控网关）
-> **对应模块**：`harness/`、`orchestrator/src/runner/`、`skills/verify/`
+> **产品版本**：`v0.1.0`（策略 `policies/*.yaml` 为 `schema_version: "2.1"`，沙箱契约 JSON 为 `"2.0"`，产品版本与 Schema 版本相互独立）
+> **对应模块**：`harness/`、`orchestrator/src/runner/`、`orchestrator/src/store/`、`skills/verify/`
 > **核心原则**：Agent 即无状态受限插件；约束在环境与宿主机，不在 Prompt；**沙箱产出物默认不可信**；**工具链按目标仓库自动探测**。
 
 ---
@@ -16,11 +16,11 @@
 
 ## 2. 一次性沙箱文件系统布局（Mount Layout）
 
-每次任务运行创建一个独立的 Git Worktree 与一次性（Ephemeral）容器：
+每次任务运行创建一个独立的**隔离克隆**（`git clone --no-hardlinks` 并移除 `origin` 远端，避免 `git worktree` 暴露宿主机 `.git` 绝对路径指针与远端凭据）与一次性（Ephemeral）容器：
 
 | 容器内路径 | 挂载权限 | 内容说明 |
 | :--- | :--- | :--- |
-| `/workspace/repo` | `rw` | 目标仓库独立 Worktree（检出 `agent/<task_id>` 特性分支，不含 `.git/hooks` 自定义执行脚本） |
+| `/workspace/repo` | `rw` | 目标仓库独立克隆目录（`--no-hardlinks`、已移除 `origin`，检出 `agent/<task_id>` 特性分支） |
 | `/workspace/policy` | **`ro`（只读）** | 保留原始目录层级的主干可信快照：`AGENTS.md`、`REVIEW.md`、`policies/risk-policy.yaml`、`policies/reliability-checklist.yaml`、`skills/verify/` |
 | `/workspace/io/task.json` | **`ro`（只读）** | 编排器下发的任务输入契约 |
 | `/workspace/io/result.json` | `rw` | 适配器退出前写入的结构化观测结果（**不可信**，仅供排障与指标采集） |
@@ -136,8 +136,8 @@
 | `0` | 执行完成且容器内自检通过 | CLI 正常结束且 `verify` 返回 `0`（无主动升级标记） | 归档 `artifacts/` → 进入宿主机独立审计 `HOST_AUDIT` |
 | `10` | 代码已变更但容器内自检失败 | CLI 正常结束但 `verify` 或单测返回非 `0` | 归档失败日志摘要 → 消耗 1 次 `local_verify_budget` → `LOCAL_FIX` |
 | `20` | Agent 主动请求人类决策 | 结构化输出声明 `escalation.required == true`（如需求歧义、缺依赖、需白名单） | 挂起状态机 → 触发 `AGENT_REQUESTED_HUMAN` 决策卡片 |
-| `30` | 超时、超轮次或超费用预算 | 宿主机超时强杀、CLI 返回 turn/budget 超限错误、LLM 网关返回 `402/budget_exceeded` | 保留现场 Worktree 与归档日志 → 触发 `BUDGET_EXCEEDED` |
-| `40` | 基础设施/网络/API 瞬时故障 | DNS/代理断开、LLM 网关 `5xx`/`429`、容器镜像拉取失败 | **指数退避重试**（`10s`, `30s`），不扣减代码修复轮次；耗尽后触发 `INFRA_FAILURE` |
+| `30` | 超时、超轮次或超费用预算 | 宿主机超时强杀、CLI 返回 turn/budget 超限错误、LLM 网关返回 `402/budget_exceeded` | 保留现场克隆目录与归档日志 → 触发 `BUDGET_EXCEEDED` |
+| `40` | 基础设施/网络/API 瞬时故障 | DNS/代理断开、LLM 网关 `5xx`/`429`、容器镜像拉取失败 | **指数退避重试**（基础 `[10s, 30s]`，叠加随机抖动 Jitter；`429` 优先尊重 `Retry-After` 响应头），不扣减代码修复轮次；耗尽后触发 `INFRA_FAILURE` |
 | 其他 | 未分类异常退出 | 脚本崩溃、OOMKilled (`137`) 等 | 视作 `INFRA_FAILURE` 或 `BUDGET_EXCEEDED`（OOM），升级人工 |
 
 ---
@@ -152,6 +152,8 @@
 | `codex` | `codex exec --json` | `--full-auto`（外部由容器网络与只读策略挂载兜底）；超出 turn/费用上限映射到退出码 `30` |
 | `opencode` | 无头 CLI 非交互模式 | 由适配器解析 JSON 事件流提取退出原因与 token 统计 |
 | `gemini-cli` | 非交互无头模式 | 同上；统一映射退出码 `0/10/20/30/40` |
+
+> **预算参数说明**：并非所有 CLI（如部分 Codex/OpenCode/Gemini 版本）都原生支持 `--max-budget-usd`，适配器支持时透传尽力而为，**费用硬上限统一由受控模型网关真实账本 + 宿主机轮次间熔断兜底**。
 
 ### 适配器必须遵守的 Git 安全约定
 
@@ -211,17 +213,26 @@ docker run --rm \
 4. **Monorepo 多栈策略**：根目录命中多个栈时，宿主机根据 `actual_changed_files` 仅触发受影响子目录对应的 Toolchain Profile 与 `verify` 脚本。
 5. **自定义镜像审批**：若业务依赖特殊系统库或私有 SDK，允许在 `toolchain.yaml` 引用企业内部镜像仓中**经安全扫描签名且固定 Digest** 的镜像。
 
-### 7.2 关键安全与合规基线（含数据不出境硬约束）
+> **镜像落地现状（`v0.1.0`）**：`harness/sandbox/` 当前已内置 `Dockerfile.base`、`Dockerfile.gate`、`Dockerfile.go`、`Dockerfile.node`、`Dockerfile.python` 5 个镜像；JVM / .NET / Rust 镜像为 `v0.2.0` 规划（当前探测器已支持识别）。
+
+### 7.2 关键安全与合规基线（两层合规模型）
 
 1. **必须配置 `NO_PROXY`**：确保容器内请求内部 `reddragon-llm-gateway` 不被错误路由到 `egress-proxy`。
-2. **数据不出境出网代理**：
-   * 代理层默认 **DENY ALL**，仅放行企业内部/境内合规包镜像源（仅限 `GET/HEAD`）与内部 `LLM 网关`；
-   * **硬阻断所有境外模型 API 域名**（如未获准的境外厂商端点）与**全部 CLI 遥测/崩溃上报域名**；
+2. **执行沙箱侧 + 出网策略层（兼容三套 Preset）**：
+   * **执行沙箱侧**：代理层默认 **DENY ALL**，容器永远禁止直连任意未知外网与 CLI 遥测域名，仅放行内部/境内合规包镜像源（仅限 `GET/HEAD`）与受控模型网关；
+   * **出网策略层**：`airgapped-enterprise`（`strict_id` + `enforce_no_cross_border: true`）严禁跨境；`public-cloud`（`endpoint_and_prefix`）按 `allowed_endpoint_hosts` 与 `global_zdr`（须声明 `zero_data_retention: true`）放行；`local-solo`（`loopback_only`）仅放行本机回环地址；
    * 适配器启动前强制注入禁遥测环境变量（例如 `DO_NOT_TRACK=1`、`DISABLE_TELEMETRY=1`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`、`CODEX_DISABLE_TELEMETRY=1` 等，按各 CLI 实际支持项维护）。
 3. **禁止外发 `POST/PUT/PATCH`**：代理仅允许向内部 LLM 网关发起推理 `POST`，其余所有目标严禁上传请求体（防止源码经 Prompt Injection 外泄）。
-4. **UID/GID 映射**：容器 UID/GID 与宿主机 Worktree 所有者一致，避免产生 root 或权限错乱的产物文件。
-5. **宿主机 Git 命令安全参数**：宿主机执行 `git diff` / `git show` 时统一追加 `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat`（`git diff` 追加 `--no-ext-diff --no-textconv --no-color`）并设置显式超时（如 `30s`），防止恶意 `.git/config` 触发宿主机命令执行或永久挂起。
-6. **产物归档生命周期**：无论容器以何种退出码结束（含超时强杀），宿主机先将 `artifacts/` 拷贝至受限内部归档目录（脱敏后保留 14–30 天，供下轮 `LOCAL_FIX` 回灌和飞书卡片引用），再清理临时 `runRoot`。
+4. **UID/GID 映射**：容器 UID/GID 与宿主机隔离克隆目录所有者一致，避免产生 root 或权限错乱的产物文件。
+5. **宿主机 Git 命令安全参数（`safeGit`）**：宿主机执行 Git 命令时统一隔离系统/全局配置（`GIT_CONFIG_NOSYSTEM=1`、`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_TERMINAL_PROMPT=0`），显式传递精确路径 `-c safe.directory=<absRepoDir>`（严禁 `*`），并强制追加 `-c core.quotepath=false -c core.symlinks=false -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c diff.external=`（`git diff` 追加 `--no-ext-diff --no-textconv --no-color`）与 `30s` 超时、`10MB` 缓冲上限，防止恶意 `.git/config` 注入与中文路径八进制转义绕过 glob。
+6. **产物归档生命周期与软链防护**：无论容器以何种退出码结束（含超时强杀），宿主机拷贝 `artifacts/` 前必须使用 `lstat` 校验拒绝符号链接（防软链逃逸读取宿主机文件）、限制单文件大小（`10MB`）、执行脱敏后归档（保留 14–30 天，定时清理），再清理临时 `runRoot`。
+7. **零凭据代推边界**：沙箱无 Push 凭据；由宿主机/独立受限 Bot 在通过 Gitleaks 与禁改路径检查后推送 `agent/<task_id>` 分支，严禁 force push。
+
+### 7.3 LLM 网关契约、SQLite 并发与资源回收（下沉细则）
+
+1. **受控 LLM 网关抽象契约**：可复用成熟网关（如 LiteLLM / OneAPI 等）或企业自建网关，但必须提供：① 按单任务签发带 TTL、模型白名单与金额硬上限的短时令牌（支持任务结束/熔断时吊销）；② 按 `(task_id, run_attempt)` 反查真实 `actual_coding_model`、`provider_family` 与 `actual_cost_usd` 的审计接口；③ 对外兼容 OpenAI / Anthropic 协议。
+2. **`node:sqlite` 并发与升级边界**：有状态模式使用 Node `22.5+` 内置 `node:sqlite`（懒加载 + WAL 模式，建议配置 `busy_timeout = 5000ms`）；无状态 `gate` 命令零 SQLite 依赖（Node `>= 20.11.0`）。当出现多实例跨机部署或高频并发写锁竞争（持续 `SQLITE_BUSY`）时升级为 PostgreSQL；生产单机需定时备份 DB 与 append-only `audit_events`。
+3. **孤儿容器 GC 与资源配额**：编排器应定期扫描带 `rd-` 前缀且超出 `max_wall_time_sec + 宽限期` 的孤儿容器并强杀回收；同步回收过期的 TTL 路径锁与超过 14–30 天的脱敏归档目录，并对单宿主机总并发容器数与临时磁盘设定硬配额。
 
 ---
 

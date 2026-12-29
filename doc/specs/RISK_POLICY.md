@@ -1,8 +1,8 @@
 # RedDragon 变更风险分级与门禁策略规范（RISK_POLICY）
 
-> **版本**：v2.2（已更新：支持境外官方 ZDR 白名单模型，保留异构校验与按仓强制不出境开关）
-> **对应配置**：`policies/risk-policy.yaml`、`CODEOWNERS`、GitHub Rulesets
-> **核心原则**：**风险由变更本身决定（就高原则），轻审批通道仅对可信作者开放，所有新门禁先跑 Observe 模式。**
+> **产品版本**：`v0.1.0`（策略 `policies/risk-policy.yaml` 为 `schema_version: "2.1"`，产品版本与 Schema 版本相互独立）
+> **对应配置**：`policies/risk-policy.yaml`、`presets/*.yaml`、`CODEOWNERS`、GitHub Rulesets
+> **核心原则**：**风险由变更本身决定（就高原则），轻审批通道仅对可信作者开放，非硬红线新门禁先跑 Observe 模式。**
 
 ---
 
@@ -20,9 +20,13 @@
 
 | 风险等级 | 典型变更范围 | 规模上限（超过即升一级） | 必需人类审批 | 自动合并 | 发布策略 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **L0 低风险** | 文档（`doc/**`, `docs/**`, `*.md`）、注释与纯格式修正、**纯新增**单元测试、依赖 Patch 升级（经 SCA 验证） | 文件 ≤ 10 且 增删总行 ≤ 300 | **0**（仅限可信作者；非可信作者升为 L1） | 允许（需熔断器正常且全门禁绿灯） | `staging_auto_prod_manual`（无灰度设施阶段仅自动发 Staging；有条件时可直发并探活） |
+| **L0 低风险** | 文档（`doc/**`, `docs/**`, `*.md`）、注释与纯格式修正、**纯新增**单元测试、依赖 Patch 升级（经 SCA 验证） | 文件 ≤ 10 且 增删总行 ≤ 300 | **0**（仅限可信作者；非可信作者升为 L1） | 允许（需熔断器正常且全门禁绿灯） | `staging_auto_prod_manual`（MVP 统一人工确认生产；后续可通过独立 `l0_prod_auto_deploy` 开关开启自动放行） |
 | **L1 标准变更** | 常规业务逻辑、普通 Bug 修复、修改/删除已有测试、内部工具、未命中规则的未知路径 | 文件 ≤ 40 且 增删总行 ≤ 1200 | **1 名**模块 Owner（发起任务的工程师可计入该名额） | 禁止（审批后自动入队列合并） | `staging_auto_prod_manual`（Staging 探活后人工确认生产；未来可平滑切 `canary`） |
 | **L2 高风险** | 鉴权/权限/加密、资金/核心协议、DB Schema 迁移、生产基础设施、**CI/工作流、`policies/**`、`.reddragon/toolchain.yaml`、`CODEOWNERS`、`AGENTS.md`、`REVIEW.md`、`skills/verify/**`、`harness/sandbox/**`、`harness/prompt-audit/**`、`Dockerfile*`** | 无免审上限；大变更建议拆 PR | **2 名**（模块 Owner + 安全/架构负责人） | **严禁** | `staging_auto_prod_dual_confirm`（Staging 探活 + 2 人确认后发生产；未来切 `manual_staged_canary`） |
+
+> **动态风险升级预算原则**：若 `HOST_AUDIT` 重评后风险等级上调，任务总费用与轮次预算保持不变（不自动扩容），但审批人数与安全门禁立即按更高等级执行。
+
+> **小团队 / 个人仓（`ApproversConfig` `mode: solo`）**：暂无 Org Team 无法凑齐 L2 双人异角色时，支持方案 A（Bot 提交 PR + 维护者 GitHub 原生 Approve）或方案 B（允许 0 审批 + 维护者触发 `workflow_dispatch confirm-l2` 写入不可变 `reddragon/l2-approval` Check Run）。
 
 > **兜底原则**：未匹配任何 `path_rules` 的未知路径一律默认按 **`L1`** 处理；任何 **Bot / Agent 账号的 Approve 永远不计入 `required_human_approvals`**。
 
@@ -62,10 +66,12 @@
    * **覆盖率红线**：核心模块行覆盖率/分支覆盖率较基线下降超过 `1.0%` 直接阻断。
    * **Flaky 测试禁令**：严禁 Agent 通过加 `sleep`、加循环重试或 `skip` 掩盖不稳定测试；找不到根因时必须上报人工或按规范记录原因后移除。
 
-### 3.3 厂商级异构模型校验（限定在白名单 + ZDR 合规端点内）
-* 编排器从 **受控 LLM 网关审计日志** 获取本次编码实际使用的 `provider_family` 与 `residency`。
-* **合规前提**：所有模型必须属于 `security-policy.yaml` 的 `allowed_models`（支持 `on_prem`、`cn_compliant` 及显式声明 `zero_data_retention: true` 的 `global_zdr`）；若仓库开启 `enforce_no_cross_border: true`，则禁止 `global_zdr`。
-* **异构规则**：当 `require_heterogeneous_security_review == true` 时，安全评审模型的 `provider_family` **必须不同于** 编码模型的 `provider_family`（仅换同家族不同参数尺寸不视为异构）。若无法确认编码模型来源，保守拦截并升级人工。
+### 3.3 厂商级异构模型校验与 `model_policy.mode`
+* **分层准入模式（兼容三套 Preset）**：
+  * `strict_id`（`airgapped-enterprise`）：逐模型 ID 精确匹配 `allowed_models`、数据驻留层级与 `zero_data_retention: true`（若开启 `enforce_no_cross_border: true` 则禁止 `global_zdr`）；
+  * `endpoint_and_prefix`（`public-cloud` 默认）：锁定可信出口域名 `allowed_endpoint_hosts`，按 `provider_family_prefixes` 识别厂商家族并强制异构；
+  * `loopback_only`（`local-solo`）：仅放行本机回环端点（`127.0.0.1` / `localhost` / `host.docker.internal`），禁止任何公网外连。
+* **异构规则**：当 `require_heterogeneous_security_review == true` 时，安全评审模型的 `provider_family` **必须不同于** 编码模型的 `provider_family`（仅换同家族不同参数尺寸不视为异构）。有状态模式从网关审计日志取真实模型来源；无法确认时保守拦截并升级人工。
 
 ### 3.4 Commit SHA 强绑定与告警豁免权
 * **任何新 Commit 推入 PR**，所有历史 AI 评审结论与人类审批自动失效，必须基于新 `head_sha` 重新评审/审批。
@@ -83,14 +89,16 @@
 | `observe` | 正常执行并记录“若开启将拦截哪些 PR/原因”及打标（如 `verify=none`），**不实际阻断合并** | 新门禁上线前 2–4 周、调优误报期 |
 | `enforce` | 严格拦截并触发 `ESCALATION_PROTOCOL` | 误报率验证达标后正式启用 |
 
-> **放行安全阀**：对非安全类软门禁（如“会话未调用 `verify` 提示”），在 `observe` 或初期试运行阶段若因工具链故障连续阻断 2 次，可由人类通过带说明的 Commit 标签/豁免临时放行并同步提单修复检查器，防止研发完全卡死；**安全、密钥、防作弊、禁止路径红线不设放行后门**。
+> **Layer 0 不可降级硬不变量**：祖先完整性、受保护路径/禁改路径拦截（Agent 自动分支硬阻断）、Gitleaks 密钥泄漏、审批 `Commit SHA` 强绑定、禁止 `ESCALATED` 流向 `MERGE_QUEUE`/`PROD_DEPLOY` **严禁**通过 `off`/`observe` 或任何 Preset/仓级覆写放行。
+> **放行安全阀**：对非安全类软门禁（如“会话未调用 `verify` 提示”），在 `observe` 或初期试运行阶段若因工具链故障连续阻断 2 次，可由人类通过带说明的 Commit 标签/豁免临时放行并同步提单修复检查器，防止研发完全卡死。
+> **红队验收说明**：冷启动模板默认 `anti_tamper: "observe"`，执行红队拦截验收时须显式切换为 `enforce`。
 
 ---
 
-## 5. `policies/risk-policy.yaml` 参考结构（v2.0）
+## 5. `policies/risk-policy.yaml` 参考结构（`schema_version: "2.1"`，产品版本 `v0.1.0`）
 
 ```yaml
-schema_version: "2.0"
+schema_version: "2.1"
 
 trusted_policy_origin:
   branch: "origin/main"

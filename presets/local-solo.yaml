@@ -31,3 +31,4 @@ floor:
     - "127.0.0.1"
     - "localhost"
     - "host.docker.internal"
+    - "::1"

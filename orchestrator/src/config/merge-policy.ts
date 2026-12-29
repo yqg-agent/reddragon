@@ -40,21 +40,46 @@ const GATE_MODE_RANK: Record<GateMode, number> = {
   enforce: 2,
 };
 
-/** model_policy_mode 单调强度序关系：loopback_only / endpoint_and_prefix < strict_id */
-const MODEL_POLICY_RANK: Record<ModelPolicyMode, number> = {
-  loopback_only: 1,
-  endpoint_and_prefix: 1,
-  strict_id: 2,
-};
+/**
+ * model_policy.mode 不可比较偏序合并（3×3 矩阵）：
+ * - strict_id 底线：保持逐模型精确白名单与驻留约束，拒绝任何降级；
+ * - loopback_only 底线：锁死本机回环，绝不允许切往外部网络模式；
+ * - endpoint_and_prefix 底线：允许下层收紧为 strict_id 或 loopback_only。
+ */
+export function mergeModelPolicyMode(
+  floor: ModelPolicyMode,
+  candidate: ModelPolicyMode
+): ModelPolicyMode {
+  if (floor === "strict_id") return "strict_id";
+  if (floor === "loopback_only") return "loopback_only";
+  // floor === "endpoint_and_prefix"
+  return candidate;
+}
+
+/** 归一化主机名集合（trim + 小写，避免大小写差异误判为空交集） */
+function normalizeHosts(hosts: readonly string[]): string[] {
+  return Array.from(new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean)));
+}
+
+/** 域名放行集合单调交集：Floor 非空且下层未定义时继承 Floor；下层已定义时取交集（空交集保持 [] Fail-Closed） */
+function intersectHosts(
+  current: readonly string[] | undefined,
+  floor: readonly string[] | undefined
+): string[] | undefined {
+  if (!floor || floor.length === 0) {
+    return current ? normalizeHosts(current) : undefined;
+  }
+  const normFloor = normalizeHosts(floor);
+  if (current === undefined) {
+    return normFloor;
+  }
+  const floorSet = new Set(normFloor);
+  return normalizeHosts(current).filter((h) => floorSet.has(h));
+}
 
 function maxGateMode(a: GateMode, b?: GateMode): GateMode {
   if (!b) return a;
   return GATE_MODE_RANK[a] >= GATE_MODE_RANK[b] ? a : b;
-}
-
-function maxModelPolicyMode(a: ModelPolicyMode, b?: ModelPolicyMode): ModelPolicyMode {
-  if (!b) return a;
-  return MODEL_POLICY_RANK[a] >= MODEL_POLICY_RANK[b] ? a : b;
 }
 
 function unionStrings(...lists: Array<readonly string[] | undefined>): string[] {
@@ -186,27 +211,43 @@ export function mergeSecurityPolicyMonotonic(
 
     if (floor.model_policy_mode) {
       const currentMode: ModelPolicyMode = merged.model_policy?.mode ?? "strict_id";
-      const nextMode = maxModelPolicyMode(currentMode, floor.model_policy_mode);
+      const nextMode = mergeModelPolicyMode(floor.model_policy_mode, currentMode);
       if (nextMode !== currentMode) {
         clampedWarnings.push(`model_policy.mode 被底线策略收紧：${currentMode} -> ${nextMode}`);
       }
+      const allowedHosts = intersectHosts(
+        merged.model_policy?.allowed_endpoint_hosts,
+        floor.allowed_endpoint_hosts
+      );
+      const loopbackHosts = intersectHosts(
+        merged.model_policy?.loopback_hosts,
+        floor.loopback_hosts
+      );
       merged.model_policy = {
         mode: nextMode,
-        allowed_endpoint_hosts:
-          merged.model_policy?.allowed_endpoint_hosts ?? floor.allowed_endpoint_hosts ?? [],
+        allowed_endpoint_hosts: allowedHosts ?? [],
         provider_family_prefixes: merged.model_policy?.provider_family_prefixes ?? {},
-        loopback_hosts: merged.model_policy?.loopback_hosts ?? floor.loopback_hosts ?? [
+        loopback_hosts: loopbackHosts ?? [
           "127.0.0.1",
           "localhost",
           "host.docker.internal",
+          "::1",
         ],
       };
     } else if (merged.model_policy) {
-      if (!merged.model_policy.allowed_endpoint_hosts && floor.allowed_endpoint_hosts) {
-        merged.model_policy.allowed_endpoint_hosts = [...floor.allowed_endpoint_hosts];
+      const allowedHosts = intersectHosts(
+        merged.model_policy.allowed_endpoint_hosts,
+        floor.allowed_endpoint_hosts
+      );
+      if (allowedHosts !== undefined) {
+        merged.model_policy.allowed_endpoint_hosts = allowedHosts;
       }
-      if (!merged.model_policy.loopback_hosts && floor.loopback_hosts) {
-        merged.model_policy.loopback_hosts = [...floor.loopback_hosts];
+      const loopbackHosts = intersectHosts(
+        merged.model_policy.loopback_hosts,
+        floor.loopback_hosts
+      );
+      if (loopbackHosts !== undefined) {
+        merged.model_policy.loopback_hosts = loopbackHosts;
       }
     }
   }

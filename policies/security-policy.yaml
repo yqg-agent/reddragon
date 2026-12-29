@@ -85,9 +85,10 @@ scanner_mapping:
       - "AGPL-3.0-only"
       - "SSPL-1.0"
 
-# GitHub 触发器鉴权白名单权限
+# GitHub 触发器鉴权白名单权限（默认收紧为 OWNER/MEMBER；个人仓小团队可通过可选 trusted_author_logins 显式授权）
 trigger_auth:
-  allowed_author_associations: ["OWNER", "MEMBER", "COLLABORATOR"]
+  allowed_author_associations: ["OWNER", "MEMBER"]
+  # trusted_author_logins: []
   max_concurrent_tasks_per_repo: 3
   daily_budget_usd: 100.0
 
@@ -115,3 +116,4 @@ model_policy:
     - "127.0.0.1"
     - "localhost"
     - "host.docker.internal"
+    - "::1"

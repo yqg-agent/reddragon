@@ -125,6 +125,7 @@ export interface CiGateInput {
   dualReview?: {
     engine: DualReviewEngine;
     codingModelId: string;
+    codingEndpointUrl?: string;
   };
 }
 
@@ -193,6 +194,7 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
       headSha: input.headSha,
       riskLevel: diffTooLarge ? "L2" : riskLevel,
       codingModelId: input.dualReview.codingModelId,
+      codingEndpointUrl: input.dualReview.codingEndpointUrl,
       changedFiles: postCheck.changedFiles.map((f) => f.path),
       policy,
       securityPolicy,
@@ -340,6 +342,7 @@ export function buildCiDualReviewFromEnv(
       securityReviewerModelId,
     }),
     codingModelId,
+    codingEndpointUrl: llm.resolveEndpointUrl(codingModelId),
   };
 }
 

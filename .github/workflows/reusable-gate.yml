@@ -87,13 +87,15 @@ jobs:
           submodules: false
           lfs: false
 
-      - name: 4. 补拉 base.sha 确保三点 Diff 的 merge-base 完整存在
+      - name: 4. 补拉 base.sha 确保三点 Diff 的 merge-base 完整存在（Fail-Closed）
         working-directory: pr-workspace
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git -c core.hooksPath=/dev/null fetch --no-tags --depth=1 origin "$BASE_SHA" || true
+          git -c core.hooksPath=/dev/null fetch --no-tags origin "$BASE_SHA"
+          git -c core.hooksPath=/dev/null merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
 
       - name: 5. 运行 Zone 1 不可变只读门禁容器（Gitleaks + 离线 Semgrep + 双轨评审）
         env:
@@ -127,6 +129,8 @@ jobs:
             --read-only \
             --tmpfs /tmp:rw,noexec,nosuid,size=512m \
             -e HOME=/tmp \
+            -e SEMGREP_SEND_METRICS=off \
+            -e SEMGREP_ENABLE_VERSION_CHECK=0 \
             --cap-drop=ALL \
             --security-opt=no-new-privileges \
             --cpus=2 --memory=2g --pids-limit=128 \
@@ -216,6 +220,8 @@ jobs:
             --read-only \
             --tmpfs /tmp:rw,noexec,nosuid,size=128m \
             -e HOME=/tmp \
+            -e SEMGREP_SEND_METRICS=off \
+            -e SEMGREP_ENABLE_VERSION_CHECK=0 \
             --cap-drop=ALL \
             --security-opt=no-new-privileges \
             -v "${GITHUB_WORKSPACE}/.reddragon-policy:/work/policy:ro" \

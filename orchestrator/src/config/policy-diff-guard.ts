@@ -1,11 +1,10 @@
 import type { GateMode, ModelPolicyMode, RiskPolicyConfig, SecurityPolicyConfig } from "../types.js";
 
 const GATE_RANK: Record<GateMode, number> = { off: 0, observe: 1, enforce: 2 };
-const MODEL_MODE_RANK: Record<ModelPolicyMode, number> = {
-  loopback_only: 1,
-  endpoint_and_prefix: 1,
-  strict_id: 2,
-};
+
+function normalizeHostList(list: readonly string[] | undefined): Set<string> {
+  return new Set((list ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean));
+}
 
 export interface PolicyWeakeningItem {
   field: string;
@@ -116,6 +115,41 @@ export function detectPolicyWeakening(params: {
     });
   }
 
+  // 5b. 扩大可信作者名单（users / teams / allow_bots）
+  const baseUsers = new Set(baseRisk.trusted_authors.users ?? []);
+  for (const u of headRisk.trusted_authors.users ?? []) {
+    if (!baseUsers.has(u)) {
+      items.push({
+        field: "trusted_authors.users",
+        before: "(未包含)",
+        after: u,
+        message: `新增可信作者账号: ${u}`,
+      });
+    }
+  }
+  const baseTeams = new Set(baseRisk.trusted_authors.teams ?? []);
+  for (const t of headRisk.trusted_authors.teams ?? []) {
+    if (!baseTeams.has(t)) {
+      items.push({
+        field: "trusted_authors.teams",
+        before: "(未包含)",
+        after: t,
+        message: `新增可信作者团队: ${t}`,
+      });
+    }
+  }
+  const baseBots = new Set(baseRisk.trusted_authors.allow_bots ?? []);
+  for (const b of headRisk.trusted_authors.allow_bots ?? []) {
+    if (!baseBots.has(b)) {
+      items.push({
+        field: "trusted_authors.allow_bots",
+        before: "(未包含)",
+        after: b,
+        message: `新增可信 Bot 账号（高危）: ${b}`,
+      });
+    }
+  }
+
   // 6. 数据驻留与模型策略降级
   if (baseSecurity.data_residency.enforce_no_cross_border && !headSecurity.data_residency.enforce_no_cross_border) {
     items.push({
@@ -127,13 +161,88 @@ export function detectPolicyWeakening(params: {
   }
   const baseMode: ModelPolicyMode = baseSecurity.model_policy?.mode ?? "strict_id";
   const headMode: ModelPolicyMode = headSecurity.model_policy?.mode ?? "strict_id";
-  if (MODEL_MODE_RANK[headMode] < MODEL_MODE_RANK[baseMode]) {
+  if (baseMode === "loopback_only" && headMode !== "loopback_only") {
     items.push({
       field: "model_policy.mode",
       before: baseMode,
       after: headMode,
-      message: `模型策略模式从 ${baseMode} 降级为 ${headMode}`,
+      message: `模型策略从本机回环 loopback_only 放宽/切离至 ${headMode}`,
     });
+  } else if (baseMode === "strict_id" && headMode !== "strict_id") {
+    items.push({
+      field: "model_policy.mode",
+      before: baseMode,
+      after: headMode,
+      message: `模型策略从逐 ID 锁死 strict_id 降级为 ${headMode}`,
+    });
+  }
+
+  // 6b. 新增允许的出口域名或回环主机
+  const baseEndpointHosts = normalizeHostList(baseSecurity.model_policy?.allowed_endpoint_hosts);
+  for (const host of normalizeHostList(headSecurity.model_policy?.allowed_endpoint_hosts)) {
+    if (!baseEndpointHosts.has(host)) {
+      items.push({
+        field: "model_policy.allowed_endpoint_hosts",
+        before: "(未包含)",
+        after: host,
+        message: `新增允许的模型出口域名: ${host}`,
+      });
+    }
+  }
+  const baseLoopbackHosts = normalizeHostList(baseSecurity.model_policy?.loopback_hosts);
+  for (const host of normalizeHostList(headSecurity.model_policy?.loopback_hosts)) {
+    if (!baseLoopbackHosts.has(host)) {
+      items.push({
+        field: "model_policy.loopback_hosts",
+        before: "(未包含)",
+        after: host,
+        message: `新增允许的回环主机: ${host}`,
+      });
+    }
+  }
+
+  // 6c. 触发器授权范围扩大
+  const baseAssoc = new Set(baseSecurity.trigger_auth?.allowed_author_associations ?? []);
+  for (const assoc of headSecurity.trigger_auth?.allowed_author_associations ?? []) {
+    if (!baseAssoc.has(assoc)) {
+      items.push({
+        field: "trigger_auth.allowed_author_associations",
+        before: "(未包含)",
+        after: assoc,
+        message: `扩大了可信触发者/作者关联权限: ${assoc}`,
+      });
+    }
+  }
+
+  // 6d. allowed_models 新增 global_zdr、放宽驻留层级或去除 zero_data_retention: true
+  const baseModelMap = new Map(baseSecurity.allowed_models.map((m) => [m.id, m]));
+  for (const m of headSecurity.allowed_models) {
+    const prev = baseModelMap.get(m.id);
+    if (!prev && m.residency === "global_zdr") {
+      items.push({
+        field: `allowed_models.${m.id}`,
+        before: "(不存在)",
+        after: `global_zdr (zdr=${String(Boolean(m.zero_data_retention))})`,
+        message: `新增跨境 global_zdr 模型: ${m.id}`,
+      });
+    } else if (prev) {
+      if (prev.residency !== "global_zdr" && m.residency === "global_zdr") {
+        items.push({
+          field: `allowed_models.${m.id}.residency`,
+          before: prev.residency,
+          after: m.residency,
+          message: `模型 ${m.id} 数据驻留从 ${prev.residency} 放宽为 global_zdr`,
+        });
+      }
+      if (prev.zero_data_retention === true && m.zero_data_retention !== true) {
+        items.push({
+          field: `allowed_models.${m.id}.zero_data_retention`,
+          before: "true",
+          after: String(m.zero_data_retention ?? false),
+          message: `模型 ${m.id} 移除了零数据留存声明 zero_data_retention: true`,
+        });
+      }
+    }
   }
 
   return items;

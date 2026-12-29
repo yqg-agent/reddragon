@@ -209,6 +209,8 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
             codingModel,
           }) => {
             const changed = collectChangedFiles(cfg.repoDir, baseSha, headSha).map((e) => e.path);
+            const codingModelId = codingModel ?? cfg.models.defaultCodingModelId;
+            const codingEndpointUrl = llmClient?.resolveEndpointUrl?.(codingModelId);
             const report = await reviewEngine.run({
               repoDir: cfg.repoDir,
               trustedRef: cfg.trustedRef,
@@ -217,7 +219,8 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
               previousReviewedSha: previousDiffBaseSha,
               previousBlockingFindings: previousBlockingFindings as ReviewFinding[] | undefined,
               riskLevel,
-              codingModelId: codingModel ?? cfg.models.defaultCodingModelId,
+              codingModelId,
+              codingEndpointUrl,
               changedFiles: changed,
               policy,
               securityPolicy,

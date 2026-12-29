@@ -1,8 +1,8 @@
 # RedDragon 安全评审与供应链治理规范（SECURITY_GATE）
 
-> **版本**：v2.2（已更新：GitHub Actions · 白名单 + 零数据留存 ZDR + 按仓可选强制不出境）
-> **对应配置**：`policies/security-policy.yaml`、GitHub Actions 流水线
-> **核心原则**：确定性扫描先行、合规异构模型语义补盲、双工作区最小权限、**严格数据不出境**、防 Prompt Injection 外泄与越权触发。
+> **产品版本**：`v0.1.0`（策略 `policies/security-policy.yaml` 为 `schema_version: "2.1"`，产品版本与 Schema 版本相互独立）
+> **对应配置**：`policies/security-policy.yaml`、`presets/*.yaml`、`.github/workflows/reusable-gate.yml`
+> **核心原则**：确定性扫描先行、异构模型语义补盲、三区物理隔离与最小权限、两层合规出网控制、防 Prompt Injection 外泄与越权触发。
 
 ---
 
@@ -59,12 +59,14 @@
   * `pr-dual-review`：`contents: read`, `pull-requests: write`, `checks: write`
   * `prompt-audit-pr`（仅 `schedule`/`workflow_dispatch` 触发）：`contents: write`, `pull-requests: write`
 
-### 3.2 双工作区隔离标准
-1. PR 待审代码检出到 `pr-workspace/`，仅作为**不可信数据**读取（严禁执行 PR 内的审计脚本、编排器、Makefile/npm lifecycle scripts）。
-2. 编排器、`policies/`、`harness/prompt-audit/`、`skills/verify/` 强制从受保护主干 `${{ github.base_ref }}` 检出到 `.reddragon-trusted/`，并从该目录运行。
-3. **Fork PR 防护**：禁止使用 `pull_request_target` 检出并执行 PR 代码；外部 Fork PR 不注入任何 LLM / Webhook Secret，改为仅跑无密钥确定性检查并提示维护者人工接管。
-4. **Action 供应链锁定**：所有第三方 GitHub Action 固定到**完整 Commit SHA**（而非可变 Tag 如 `@v4`），开启 Dependabot/Renovate 自动提升级 PR。
-5. **显式传递安全报告**：`gitleaks`、`semgrep`、`osv-scanner` 的 JSON 报告统一写入 `${RUNNER_TEMP}/rd-reports/` 并通过参数显式传给 `.reddragon-trusted/orchestrator` 的 `ci-entry`。
+### 3.2 三区物理隔离标准（`reusable-gate.yml`）
+1. **不可变门禁镜像区**：使用 `Dockerfile.gate` 构建并强制以 `@sha256:<digest>` 锁定引用，杜绝可变 Tag 供应链篡改。
+2. **PR 不可信数据区**：待审代码检出到 `pr-workspace/`，仅作为**不可信数据**读取（严禁执行 PR 内的审计脚本、编排器、Makefile 或 npm lifecycle scripts，安装依赖须使用 `npm ci --ignore-scripts`）。
+3. **只读主干策略区**：编排器、`policies/`、`harness/prompt-audit/`、`skills/verify/` 强制从受保护主干 `${{ github.base_ref }}` 检出到 `.reddragon-trusted/`，并以只读方式挂载执行。
+4. **Fork PR 与只读降级防护**：严禁使用 `pull_request_target` 检出并执行 PR 代码；外部 Fork PR 不注入任何 LLM / 飞书 Secret。分支保护必须绑定 Workflow Job 名称，当 Check Run 回写遇到 `HTTP 403` 时自动降级至 `GITHUB_STEP_SUMMARY`，绝不掩盖真实门禁结果或误挂。
+5. **超大 Diff 防 OOM / 防烧钱红线**：过滤二进制与生成物，`safeGit` 限制 `10MB` 缓冲；有效文本 Diff 超过 `20,000` 行时跳过 AI 评审直接按 L2 阻断（`DIFF_TOO_LARGE_FOR_AUTO_REVIEW`，`ci-entry` 退出码 `13`）。
+6. **Action 供应链锁定**：所有第三方 GitHub Action 固定到**完整 Commit SHA**（而非可变 Tag 如 `@v4`），开启 Dependabot/Renovate 自动提升级 PR。
+7. **显式传递安全报告**：`gitleaks`、`semgrep`、`osv-scanner` 的 JSON 报告统一写入 `${RUNNER_TEMP}/rd-reports/` 并通过参数显式传给 `.reddragon-trusted/orchestrator` 的 `ci-entry`。
 
 ### 3.3 `static-lint` 修正（针对原方案 `reddragon-prompt-audit.yml`）
 * `pull_request` 触发的 `static-lint` 必须从 `.reddragon-trusted/harness/prompt-audit/lint-agents.mjs` 运行，去扫描 `pr-workspace/AGENTS.md`，**绝不运行 PR 分支自己改过的 linter 脚本**。
@@ -74,7 +76,7 @@
 ## 4. 事件触发鉴权与 Prompt Injection 防护
 
 ### 4.1 触发器鉴权（防滥用烧钱与恶意任务）
-* `issues: labeled`（`reddragon:auto`）或评论指令（`/reddragon run`）必须校验 `sender` 的仓库权限（`OWNER` / `MEMBER` / `COLLABORATOR` 或位于 `trusted_authors` 团队），否则拒绝执行并回复原因。
+* `issues: labeled`（`reddragon:auto`）或评论指令（`/reddragon run`）必须校验 `sender` 的仓库权限（`OWNER` / `MEMBER` 或显式配置的写权限协作者；`issue-auto-dispatch` 仍按 `admin/maintain/write` 校验贴标者写权限），否则拒绝执行并回复原因。
 * 同一用户/仓库配置日预算与并发任务数硬上限（如单仓并发 ≤ 3，同一模块路径锁互斥）。
 
 ### 4.2 Prompt Injection 纵深防御
@@ -92,12 +94,11 @@
    * 评审 LLM API Key、飞书自建应用凭证（App ID / Secret / Encrypt Key / Verification Token）：仅注入内网可信 CI 与编排器后端，**永不进入沙箱容器**。
    * 编码执行 LLM 调用：通过内部 **LLM 网关** 中转，网关给容器签发带 TTL 与单任务金额上限的短时令牌，并记录真实模型与厂商家族。
 2. **日志脱敏**：编排器在归档 `artifacts/`、向 LLM 回灌 `feedback.log`、发送飞书卡片前，统一过脱敏过滤器（正则遮蔽 `Bearer *`、`sk-*`、`ghp_*`、Webhook URL、私钥块）。
-3. **模型白名单与零数据留存（ZDR）约束**：
-   * 允许使用 `security-policy.yaml` 中批准的 `on_prem`、`cn_compliant` 以及显式声明 `zero_data_retention: true` 的境外官方 API（`global_zdr`，如 Anthropic / OpenAI / Google 官方端点）。
-   * 敏感业务仓可随时将 `enforce_no_cross_border` 切换为 `true`，收紧为仅允许私有化或境内合规模型；推荐内网敏感仓配合 **GitHub Self-Hosted Runner**。
-   * **LLM 网关强制白名单**：未登记在 `allowed_models`、或 `global_zdr` 未声明 `zero_data_retention: true` 的请求由网关与客户端直接拦截。
-   * **CLI 遥测阻断**：出网代理层按 `DENY ALL` 封堵容器内直连外部模型与遥测域名；所有推理统一经由受控网关转发，并注入禁遥测环境变量。
-   * **飞书卡片脱敏约束**：仅向飞书发送变更摘要、风险等级、计数与内网证据链接，**严禁在飞书卡片正文粘贴大段私有源码、凭证或完整堆栈**。
+3. **两层合规模型与 `model_policy.mode`**：
+   * **执行沙箱侧**：容器出网代理按 `DENY ALL` 封堵直连外部模型与遥测域名，并注入禁遥测环境变量；
+   * **出网策略层**：按 Preset 选择 `strict_id`（`airgapped-enterprise`，逐模型白名单 + `enforce_no_cross_border: true`）、`endpoint_and_prefix`（`public-cloud`，锁定 `allowed_endpoint_hosts` 并允许显式 `zero_data_retention: true` 的 `global_zdr`）或 `loopback_only`（`local-solo`，仅本机回环）。
+   * **受控模型网关职责**：有状态模式下未登记或未确认 ZDR 的请求由网关与客户端双重拦截；单任务令牌绑定 TTL、白名单与金额上限。
+   * **通知卡片脱敏约束**：仅向飞书/PR 评论发送变更摘要、风险等级、计数与内网证据链接，**严禁在卡片正文粘贴大段私有源码、凭证或完整堆栈**。
 
 ---
 
@@ -106,3 +107,7 @@
 * **只有人类**能豁免 `Important` 级安全告警或防作弊拦截。
 * 豁免必须附带：豁免人 ID、绑定 `head_sha`、结构化理由（`FALSE_POSITIVE` / `ACCEPTED_RISK` / `COMPENSATING_CONTROL`）、说明文本与过期时间（`ACCEPTED_RISK` 须自动创建跟踪 Issue）。
 * 豁免记录写入不可篡改审计表；一旦同一文件后续出现新风险或 `head_sha` 变更，重新评估是否失效。
+
+## 7. 双套退出码参考
+
+`ci-entry.ts`（`0` 通过 / `10` 确定性阻断 / `11` AI 评审阻断 / `12` 待人工审批 / `13` 超大 Diff 阻断 / `40` 工具或设施异常 Fail-Closed）与沙箱适配器（`0/10/20/30/40`）为两套独立命名空间，详表见 [REDDRAGON_DESIGN.md](../design/REDDRAGON_DESIGN.md) §5.5。
