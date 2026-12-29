@@ -119,46 +119,48 @@ flowchart TB
 
 ```mermaid
 stateDiagram-v2
-    [*] --> INTAKE: 事件触发(已鉴权)
+    [*] --> INTAKE: 事件触发
     INTAKE --> QUEUED: 准入校验通过 / 计算初始风险与作者信任度
     INTAKE --> REJECTED: 鉴权失败 / 超并发 / 命中禁入规则
 
     QUEUED --> SANDBOX_CODING: 获取路径锁 + 创建隔离 Worktree 与容器
-    SANDBOX_CODING --> HOST_AUDIT: 容器退出(区分 0/10/20/30/40)
-    SANDBOX_CODING --> SANDBOX_CODING: 退出码 40(基础设施故障, 指数退避重试)
-    SANDBOX_CODING --> ESCALATED: 退出码 20/30 或 基础设施重试耗尽
+    SANDBOX_CODING --> HOST_AUDIT: 退出码 0(进入宿主机独立审计)
+    SANDBOX_CODING --> SANDBOX_CODING: 退出码 40(基础设施故障，指数退避重试)
+    SANDBOX_CODING --> LOCAL_FIX: 退出码 10(自检失败，消耗本地自愈预算，上限 3)
+    SANDBOX_CODING --> ESCALATED: 退出码 20/30 或 重试/自愈预算耗尽
 
-    HOST_AUDIT --> LOCAL_FIX: 宿主机验证/verify 失败(消耗本地自愈预算, 上限3)
-    HOST_AUDIT --> ESCALATED: 越权路径 / 密钥泄漏 / 疑似作弊 / 预算耗尽
-    HOST_AUDIT --> DUAL_REVIEW: 宿主机验证通过(独立计算 Diff 与真实风险等级)
+    HOST_AUDIT --> LOCAL_FIX: 独立 verify 失败(自愈≤3)
+    HOST_AUDIT --> ESCALATED: 越权路径 / 密钥泄漏 / 疑似作弊 / 空 Diff / 预算耗尽
+    HOST_AUDIT --> DUAL_REVIEW: 独立校验通过并重评风险
 
     LOCAL_FIX --> SANDBOX_CODING: 携带宿主机保留的失败日志摘要
 
-    DUAL_REVIEW --> REVIEW_FIX: 存在 Important 或安全阻断(消耗评审整改预算, 上限3)
-    DUAL_REVIEW --> ESCALATED: 评审整改预算耗尽 / 需豁免告警
-    DUAL_REVIEW --> HUMAN_GATE: 需人工审批(L1/L2 或 非可信作者 或 observe异常)
-    DUAL_REVIEW --> MERGE_QUEUE: L0 + 可信作者 + 全绿 + 熔断器正常
+    DUAL_REVIEW --> REVIEW_FIX: 存在 Important 或安全阻断(消耗评审整改预算，上限 3)
+    DUAL_REVIEW --> ESCALATED: 评审整改预算耗尽 / 需人工豁免告警
+    DUAL_REVIEW --> HUMAN_GATE: 需人工审批(L1/L2、非可信作者或未达自动放行条件)
+    DUAL_REVIEW --> MERGE_QUEUE: L0 + 可信作者 + 全绿 + 熔断正常 + l0_auto_merge=enforce
 
     REVIEW_FIX --> SANDBOX_CODING: 仅回灌结构化问题(下一轮只审增量 Diff)
 
-    HUMAN_GATE --> MERGE_QUEUE: 人类批准(绑定最新 Commit SHA)
+    HUMAN_GATE --> MERGE_QUEUE: 人类批准(绑定 Commit SHA)
     HUMAN_GATE --> REVIEW_FIX: 人类要求按意见返工
     HUMAN_GATE --> CLOSED: 人类关闭 PR / 转人工接管
 
     MERGE_QUEUE --> STAGING_DEPLOY: 最新 main 预合并重跑 CI 全绿
     STAGING_DEPLOY --> SMOKE_CHECK: 自动部署 Staging + 轻量探活/冒烟
-    SMOKE_CHECK --> PROD_APPROVAL: 探活通过(L1/L2 人工放行生产; L0 可自动)
+    SMOKE_CHECK --> PROD_APPROVAL: 探活通过(L1/L2 人工放行生产，L0 可自动)
     SMOKE_CHECK --> ROLLED_BACK: Staging 探活失败
     PROD_APPROVAL --> PROD_DEPLOY: GitHub Environment 放行(保留上版 Artifact)
     PROD_DEPLOY --> PROD_VERIFY: 生产轻量探活与烟雾检查(持续窗口)
     PROD_VERIFY --> ROLLED_BACK: 连续探活异常 -> 一键回滚 Artifact/Tag
     PROD_VERIFY --> COMPLETED: 观测窗口稳定通过
-    MERGE_QUEUE --> REVIEW_FIX: 冲突或合并后 CI 失败
+    MERGE_QUEUE --> REVIEW_FIX: 合并冲突 / 预合并 CI 失败
 
     ROLLED_BACK --> ESCALATED: 创建事故 Issue + Eval 案例 + 规则草案 PR
     COMPLETED --> [*]
     REJECTED --> [*]
     CLOSED --> [*]
+    ESCALATED --> [*]
 ```
 
 ### 4.1 关键状态机约定（修复原方案缺陷）
