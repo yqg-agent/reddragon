@@ -61,8 +61,8 @@ cd orchestrator && npx tsx src/entries/dispatch.ts --repo-dir "$(cd .. && pwd)" 
 
 ## `v0.1.0` 正式发版与外部接入待办
 
-* [ ] 使用仓库所有者 `@yqg-agent` 为 `main` 开启 Branch Protection
-* [ ] 在 CI/本机推送 `Dockerfile.gate` 至 `ghcr.io/yqg-agent/reddragon-gate` 并锁定 `@sha256:<digest>`
+* [x] 使用仓库所有者 `@yqg-agent` 为 `main` 开启 Branch Protection（PR 1 人审批 + 作废旧审批 + CODEOWNERS + 必选 `pr-gate` 检查 + 禁强推/删除）
+* [x] 在 CI 推送 `Dockerfile.gate` 至 `ghcr.io/yqg-agent/reddragon-gate`（Public，linux/amd64 `0.1.0-rc.1`）并锁定不可变摘要 `@sha256:84b4af8d1b4a2a9a25430a1ba401f2910ef376f4ce5321d29387fe1facc5fa77`
 * [ ] 发布 `@yqg-agent/reddragon@0.1.0`（建议先发 `0.1.0-rc.1` 在干净测试仓验证同仓 / Fork / Dependabot / Solo 4 个场景）
 * [ ] 在独立公开 Demo 仓录制 60 秒拦截-自愈-异构评审-审批闭环 GIF 并嵌入本 README
 

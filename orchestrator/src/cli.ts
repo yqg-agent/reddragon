@@ -135,7 +135,7 @@ jobs:
     with:
       preset: ${preset}
       mode: gate
-      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:0000000000000000000000000000000000000000000000000000000000000000" # 请替换为实际发布的 64 位 sha256 摘要
+      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:84b4af8d1b4a2a9a25430a1ba401f2910ef376f4ce5321d29387fe1facc5fa77" # 0.1.0-rc.1 (linux/amd64)
     secrets:
       LLM_API_KEY: \${{ secrets.REDDRAGON_LLM_API_KEY }}
       STATE_HMAC_KEY: \${{ secrets.REDDRAGON_STATE_HMAC_KEY }}
@@ -146,7 +146,7 @@ jobs:
     with:
       preset: ${preset}
       mode: confirm-l2
-      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:0000000000000000000000000000000000000000000000000000000000000000" # 请替换为实际发布的 64 位 sha256 摘要
+      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:84b4af8d1b4a2a9a25430a1ba401f2910ef376f4ce5321d29387fe1facc5fa77" # 0.1.0-rc.1 (linux/amd64)
       pr_number: \${{ inputs.pr_number }}
       head_sha: \${{ inputs.head_sha }}
       reason: \${{ inputs.reason }}
