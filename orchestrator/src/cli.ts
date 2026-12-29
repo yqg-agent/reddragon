@@ -139,7 +139,7 @@ jobs:
     uses: yqg-agent/reddragon/.github/workflows/reusable-gate.yml@main # 生产环境请替换为 40 位完整 Commit SHA
     with:
       preset: ${preset}
-      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:84b4af8d1b4a2a9a25430a1ba401f2910ef376f4ce5321d29387fe1facc5fa77" # 0.1.0-rc.1 (linux/amd64)
+      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774" # 0.1.0-rc.2 (linux/amd64)
     secrets:
       LLM_API_KEY: \${{ secrets.REDDRAGON_LLM_API_KEY }}
       STATE_HMAC_KEY: \${{ secrets.REDDRAGON_STATE_HMAC_KEY }}
@@ -153,7 +153,7 @@ jobs:
       pull-requests: read
     uses: yqg-agent/reddragon/.github/workflows/reusable-confirm-l2.yml@main # 生产环境请替换为 40 位完整 Commit SHA
     with:
-      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:84b4af8d1b4a2a9a25430a1ba401f2910ef376f4ce5321d29387fe1facc5fa77" # 0.1.0-rc.1 (linux/amd64)
+      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774" # 0.1.0-rc.2 (linux/amd64)
       pr_number: \${{ inputs.pr_number }}
       head_sha: \${{ inputs.head_sha }}
       reason: \${{ inputs.reason }}
