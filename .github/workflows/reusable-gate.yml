@@ -102,8 +102,10 @@ jobs:
           GATE_IMAGE: ${{ inputs.gate_image }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           AUTHOR_ASSOC: ${{ github.event.pull_request.author_association }}
+          AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           STATE_HMAC_KEY: ${{ secrets.STATE_HMAC_KEY }}
         run: |
@@ -141,6 +143,9 @@ jobs:
             -e GITHUB_STEP_SUMMARY=/work/io/step-summary.md \
             -e BASE_SHA="$BASE_SHA" \
             -e HEAD_SHA="$HEAD_SHA" \
+            -e HEAD_REF="$HEAD_REF" \
+            -e IS_FORK="$IS_FORK" \
+            -e AUTHOR_LOGIN="$AUTHOR_LOGIN" \
             -e TRUSTED_AUTHOR="$TRUSTED_AUTHOR" \
             -e SKIP_AI="$SKIP_AI" \
             -e LLM_API_KEY="$LLM_API_KEY" \
@@ -162,6 +167,9 @@ jobs:
                 --trusted-ref HEAD \
                 --base-sha "$BASE_SHA" \
                 --head-sha "$HEAD_SHA" \
+                --head-ref "$HEAD_REF" \
+                --is-fork "$IS_FORK" \
+                --author-login "$AUTHOR_LOGIN" \
                 --trusted-author "$TRUSTED_AUTHOR" \
                 --skip-ai-review "$SKIP_AI" \
                 --gitleaks-report /work/io/gitleaks.json \

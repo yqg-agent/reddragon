@@ -111,6 +111,7 @@ jobs:
           GITLEAKS_REPORT: ${{ runner.temp }}/rd-reports/gitleaks.json
           SEMGREP_REPORT: ${{ runner.temp }}/rd-reports/semgrep.json
           AUTHOR_ASSOC: ${{ github.event.pull_request.author_association }}
+          AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
         run: |
           TRUSTED_AUTHOR="false"
           if [[ "$AUTHOR_ASSOC" == "OWNER" || "$AUTHOR_ASSOC" == "MEMBER" ]]; then
@@ -125,6 +126,8 @@ jobs:
             --head-sha "$HEAD_SHA" \
             --head-ref "$HEAD_REF" \
             --trusted-author "$TRUSTED_AUTHOR" \
+            --author-login "$AUTHOR_LOGIN" \
+            --is-fork "false" \
             --gitleaks-report "$GITLEAKS_REPORT" \
             --semgrep-report "$SEMGREP_REPORT"
 

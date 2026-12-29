@@ -233,6 +233,8 @@ async function cmdGate(argv: string[]): Promise<void> {
     headSha,
     headRef: parseFlag(argv, "--head-ref"),
     trustedAuthor: parseFlag(argv, "--trusted-author") === "true",
+    authorLogin: parseFlag(argv, "--author-login"),
+    isFork: parseFlag(argv, "--is-fork") === "true",
     gitleaksReportPath: parseFlag(argv, "--gitleaks-report"),
     semgrepReportPath: parseFlag(argv, "--semgrep-report"),
     dualReview,
