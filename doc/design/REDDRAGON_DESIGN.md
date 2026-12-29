@@ -316,7 +316,7 @@ reddragon/
 
 ### 8.2 外部发版收尾与业务仓渐进启用路线
 
-1. **发版收尾**：`main` Branch Protection 与 `ghcr.io/yqg-agent/reddragon-gate@sha256:84b4af8d1b4a2a9a25430a1ba401f2910ef376f4ce5321d29387fe1facc5fa77`（`0.1.0-rc.1`，`linux/amd64`，Public）已就绪；剩余待完成：干净测试仓 4 场景联调（同仓 / Fork / 403 只读降级 / `mode: solo confirm-l2`）与发布 `@yqg-agent/reddragon@0.1.0`（打 `v0.1.0` Tag）。
+1. **发版收尾**：`main` Branch Protection、`ghcr.io/yqg-agent/reddragon-gate@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774`（`0.1.0-rc.2`，`linux/amd64`，Public）及干净测试仓 4 场景端到端联调（同仓 / 滞后 Fork / 403 只读降级 / 独立 `reusable-confirm-l2.yml`）已全部通过；剩余待完成：发布 `@yqg-agent/reddragon@0.1.0`（`npm login` 后发包）并打 `v0.1.0` Tag。
 2. **业务仓第 1–2 周（`observe` 观察期）**：运行 `init --preset <preset>` 与 `doctor`；软门禁默认 `observe` 记录真实命中与误报。**注意：执行红队拦截验收时须显式切换 `anti_tamper` 等至 `enforce`。**
 3. **业务仓受控启用期**：按误报率达标情况将 `anti_tamper` / `reliability_checklist` / `ai_bug_review` 切至 `enforce`，保持 L0 需人工审核与 `staging_auto_prod_manual`。
 4. **评估 L0 自动合入期**：仅在有完整回滚与监控记录、且 Eval 盲测集扩充至 ≥ 30 样本达标后，对可信作者 L0 启用 `l0_auto_merge: enforce`。
