@@ -65,10 +65,10 @@ flowchart TB
     end
 
     subgraph L3["Layer 3: 执行与人工双面 (Execution & HITL Plane)"]
+        H1["飞书自建应用 (交互卡片 + 验签回调 + 账号映射)"]
         E0["仓库栈探测器 (Toolchain Detector · 自适应匹配)"]
         E1["Agent 无关沙箱执行器 (零凭据容器 + 出网代理 + 禁遥测)"]
         E2["多 Agent 适配器 (Claude / Codex / OpenCode / Gemini)"]
-        H1["飞书自建应用 (交互卡片 + 验签回调 + 账号映射)"]
     end
 
     subgraph L4["Layer 4: 宿主机验证与双轨评审门禁 (Verification & Review Gate)"]
@@ -76,6 +76,7 @@ flowchart TB
         V2["GitHub Actions 确定性检查 (Build/Unit/E2E/SAST/SCA/Gitleaks/License)"]
         V3["Track A: 并发 Bug 评审 + 按文件触发可靠性检查 + 多票降噪"]
         V4["Track B: 合规私有化异构厂商安全评审 (不经降噪器丢弃)"]
+        V5["双轨裁决归并 (DualReviewReport · 阻断 / 放行)"]
     end
 
     subgraph L5["Layer 5: 交付、观测与自进化 (Delivery & Eval Plane)"]
@@ -86,13 +87,18 @@ flowchart TB
 
     L1 -->|"只读挂载 / 双工作区隔离"| L2
     L1 -->|"不可篡改规则源"| L4
-    L2 -->|"受限 task.json"| E0 --> E1
-    E1 --> E2
+    O3 -->|"受限 task.json"| E0
+    E0 --> E1 --> E2
     E2 -->|"Git Diff + 日志产物 (不可信)"| V1
-    L2 <-->|"推送卡片 / 验签回调恢复"| H1
-    V1 --> V2 --> V3 & V4
-    V3 & V4 -->|"阻断项回灌"| O3
-    V3 & V4 -->|"绑定 Commit SHA 放行"| H1
+    O2 -->|"推送审批卡片"| H1
+    H1 -->|"验签回调恢复"| O1
+    V1 --> V2
+    V2 --> V3
+    V2 --> V4
+    V3 --> V5
+    V4 --> V5
+    V5 -.->|"阻断项回灌"| O3
+    V5 -->|"绑定 Commit SHA 放行"| H1
     H1 -->|"人类审批 / L0 免审"| D1
     D1 --> D2 --> D3
     D3 -.->|"回滚/事故 -> Eval 回归 + 规则草案 PR"| L1
