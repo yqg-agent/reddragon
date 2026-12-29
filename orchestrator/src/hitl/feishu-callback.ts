@@ -168,6 +168,11 @@ export class FeishuCallbackHandler {
     const stage = value.trigger === "STAGE_CONFIRM_REQUIRED" ? "PROD_DEPLOY" : "MERGE";
     const levelPolicy = this.opts.policy.levels[task.risk_level];
     const requiredApprovals = Math.max(1, levelPolicy.required_human_approvals);
+    const requiredRoles = levelPolicy.approver_roles ?? [];
+    const authorizedUserRoles =
+      requiredRoles.length > 0
+        ? user.roles.filter((r) => requiredRoles.includes(r))
+        : [user.roles[0] ?? "viewer"];
 
     if (value.action === "APPROVE") {
       // P0-2：强制校验任务状态，严禁 ESCALATED / CLOSED / REJECTED 等异常拦截态被审批放行
@@ -193,18 +198,12 @@ export class FeishuCallbackHandler {
       }
 
       // 校验角色授权：优先选取命中必需列表且当前尚未被覆盖的角色
-      const requiredRoles = levelPolicy.approver_roles ?? [];
       const existingApprovals = this.opts.store.listApprovedRecords(
         task.task_id,
         task.head_sha,
         stage
       );
       const coveredRoles = new Set(existingApprovals.map((a) => a.role));
-
-      const authorizedUserRoles =
-        requiredRoles.length > 0
-          ? user.roles.filter((r) => requiredRoles.includes(r))
-          : [user.roles[0] ?? "viewer"];
 
       if (requiredRoles.length > 0 && authorizedUserRoles.length === 0) {
         return {
@@ -279,16 +278,51 @@ export class FeishuCallbackHandler {
       };
     }
 
-    if (value.action === "REQUEST_REWORK") {
-      this.opts.store.upsertTask({ ...task, state: "REVIEW_FIX" });
-      this.opts.store.appendAuditEvent(task.task_id, "REQUEST_REWORK", {
-        by: user.githubLogin,
-        comment: value.comment ?? "",
-      });
-      return { httpStatus: 200, body: toast("info", "已标记返工，将安排 Agent 按意见整改。") };
-    }
+    if (
+      value.action === "REQUEST_REWORK" ||
+      value.action === "TAKE_OVER" ||
+      value.action === "CLOSE_PR"
+    ) {
+      // 仅允许在人工挂起或异常升级态执行返工/接管/关闭，防止旧卡片覆盖已入队、部署中或终态任务
+      const allowedActionStates = new Set(["HUMAN_GATE", "ESCALATED", "PROD_APPROVAL"]);
+      if (!allowedActionStates.has(task.state)) {
+        this.opts.store.appendAuditEvent(task.task_id, "CALLBACK_REJECTED", {
+          reason: "INVALID_STATE_FOR_ACTION",
+          action: value.action,
+          currentState: task.state,
+          openId,
+        });
+        return {
+          httpStatus: 200,
+          body: toast(
+            "error",
+            `当前任务状态为 ${task.state}，不允许执行 ${value.action}。`
+          ),
+        };
+      }
 
-    if (value.action === "TAKE_OVER" || value.action === "CLOSE_PR") {
+      // 与 APPROVE 一致校验风险等级对应角色，避免无权限的已映射账号越权改写状态或释放锁
+      if (requiredRoles.length > 0 && authorizedUserRoles.length === 0) {
+        this.opts.store.appendAuditEvent(task.task_id, "CALLBACK_REJECTED", {
+          reason: "INSUFFICIENT_ROLE_FOR_ACTION",
+          action: value.action,
+          openId,
+        });
+        return {
+          httpStatus: 200,
+          body: toast("error", `权限不足：该风险等级要求角色 [${requiredRoles.join("/")}]。`),
+        };
+      }
+
+      if (value.action === "REQUEST_REWORK") {
+        this.opts.store.upsertTask({ ...task, state: "REVIEW_FIX" });
+        this.opts.store.appendAuditEvent(task.task_id, "REQUEST_REWORK", {
+          by: user.githubLogin,
+          comment: value.comment ?? "",
+        });
+        return { httpStatus: 200, body: toast("info", "已标记返工，将安排 Agent 按意见整改。") };
+      }
+
       this.opts.store.releasePathLocks(task.task_id);
       this.opts.store.upsertTask({ ...task, state: "CLOSED" });
       this.opts.store.appendAuditEvent(task.task_id, value.action, { by: user.githubLogin });

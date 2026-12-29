@@ -444,4 +444,89 @@ describe("P0 安全漏洞回归测试", () => {
     assert.equal(mergeCalled, 1);
     assert.equal(store.getTask("RD-L2")?.state, "MERGE_QUEUE");
   });
+
+  it("非审批动作校验状态机边界与角色权限", async () => {
+    const handler = new FeishuCallbackHandler({
+      encryptKey: "secret-key",
+      store,
+      policy,
+      userDirectory: {
+        ou_viewer: { githubLogin: "viewer", roles: ["viewer"] },
+        ou_owner: { githubLogin: "alice", roles: ["module_owner"] },
+      },
+      nowSec: () => 1700000000,
+    });
+
+    const sendAction = async (
+      eventId: string,
+      openId: string,
+      taskId: string,
+      headSha: string,
+      action: "REQUEST_REWORK" | "TAKE_OVER" | "CLOSE_PR"
+    ) => {
+      const body = JSON.stringify({
+        header: { event_id: eventId },
+        open_id: openId,
+        action: {
+          value: {
+            card_id: "c-act",
+            task_id: taskId,
+            head_sha: headSha,
+            trigger: "AUTO_REMEDIATE_EXHAUSTED",
+            action,
+          },
+        },
+      });
+      const sig = signFeishu("1700000000", eventId, "secret-key", body);
+      return handler.handle(body, {
+        timestamp: "1700000000",
+        nonce: eventId,
+        signature: sig,
+      });
+    };
+
+    const upsert = (taskId: string, state: "COMPLETED" | "MERGE_QUEUE" | "ESCALATED") => {
+      store.upsertTask({
+        task_id: taskId,
+        repo: "yqg-agent/reddragon",
+        pr_number: 10,
+        state,
+        risk_level: "L1",
+        trusted_author: true,
+        base_sha: "base",
+        head_sha: "sha-act",
+        infra_retries: 0,
+        local_fix_rounds: 0,
+        review_fix_rounds: 0,
+        actual_cost_usd: 0,
+        locked_paths: ["src"],
+      });
+    };
+
+    // 1. 终态 COMPLETED / 入队态 MERGE_QUEUE 不得被旧卡片改写
+    upsert("RD-DONE", "COMPLETED");
+    await sendAction("a-done-1", "ou_owner", "RD-DONE", "sha-act", "CLOSE_PR");
+    assert.equal(store.getTask("RD-DONE")?.state, "COMPLETED");
+    await sendAction("a-done-2", "ou_owner", "RD-DONE", "sha-act", "REQUEST_REWORK");
+    assert.equal(store.getTask("RD-DONE")?.state, "COMPLETED");
+
+    upsert("RD-MQ", "MERGE_QUEUE");
+    await sendAction("a-mq-1", "ou_owner", "RD-MQ", "sha-act", "TAKE_OVER");
+    assert.equal(store.getTask("RD-MQ")?.state, "MERGE_QUEUE");
+
+    // 2. 无对应角色的已映射账号不得越权触发返工/接管/关闭
+    upsert("RD-ESC", "ESCALATED");
+    await sendAction("a-role-1", "ou_viewer", "RD-ESC", "sha-act", "CLOSE_PR");
+    assert.equal(store.getTask("RD-ESC")?.state, "ESCALATED");
+    await sendAction("a-role-2", "ou_viewer", "RD-ESC", "sha-act", "REQUEST_REWORK");
+    assert.equal(store.getTask("RD-ESC")?.state, "ESCALATED");
+
+    // 3. 授权角色在 ESCALATED 状态下可正常触发返工与人工接管
+    await sendAction("a-ok-1", "ou_owner", "RD-ESC", "sha-act", "REQUEST_REWORK");
+    assert.equal(store.getTask("RD-ESC")?.state, "REVIEW_FIX");
+
+    upsert("RD-ESC-2", "ESCALATED");
+    await sendAction("a-ok-2", "ou_owner", "RD-ESC-2", "sha-act", "TAKE_OVER");
+    assert.equal(store.getTask("RD-ESC-2")?.state, "CLOSED");
+  });
 });
