@@ -87,19 +87,22 @@ flowchart TB
 
     L1 -->|"只读挂载 / 双工作区隔离"| L2
     L1 -->|"不可篡改规则源"| L4
+    O1 --> O2
+    O2 --> O3
     O3 -->|"受限 task.json"| E0
     E0 --> E1 --> E2
     E2 -->|"Git Diff + 日志产物 (不可信)"| V1
-    O2 -->|"推送审批卡片"| H1
+    O2 -->|"推送审批/升级卡片"| H1
     H1 -->|"验签回调恢复"| O1
     V1 --> V2
     V2 --> V3
     V2 --> V4
+    V2 -->|"确定性安全发现"| V5
     V3 --> V5
     V4 --> V5
     V5 -.->|"阻断项回灌"| O3
-    V5 -->|"绑定 Commit SHA 放行"| H1
-    H1 -->|"人类审批 / L0 免审"| D1
+    V5 -->|"通过 (绑定 Commit SHA)"| O2
+    O2 -->|"L0 可信免审 / 人类已批准"| D1
     D1 --> D2 --> D3
     D3 -.->|"回滚/事故 -> Eval 回归 + 规则草案 PR"| L1
 ```
@@ -127,7 +130,7 @@ stateDiagram-v2
     SANDBOX_CODING --> HOST_AUDIT: 退出码 0(进入宿主机独立审计)
     SANDBOX_CODING --> SANDBOX_CODING: 退出码 40(基础设施故障，指数退避重试)
     SANDBOX_CODING --> LOCAL_FIX: 退出码 10(自检失败，消耗本地自愈预算，上限 3)
-    SANDBOX_CODING --> ESCALATED: 退出码 20/30 或 重试/自愈预算耗尽
+    SANDBOX_CODING --> ESCALATED: 退出码 20/30/未分类 或 重试/自愈预算耗尽
 
     HOST_AUDIT --> LOCAL_FIX: 独立 verify 失败(自愈≤3)
     HOST_AUDIT --> ESCALATED: 越权路径 / 密钥泄漏 / 疑似作弊 / 空 Diff / 预算耗尽
@@ -142,7 +145,7 @@ stateDiagram-v2
 
     REVIEW_FIX --> SANDBOX_CODING: 仅回灌结构化问题(下一轮只审增量 Diff)
 
-    HUMAN_GATE --> MERGE_QUEUE: 人类批准(绑定 Commit SHA)
+    HUMAN_GATE --> MERGE_QUEUE: 人类批准(绑定最新 Commit SHA)
     HUMAN_GATE --> REVIEW_FIX: 人类要求按意见返工
     HUMAN_GATE --> CLOSED: 人类关闭 PR / 转人工接管
 
@@ -152,7 +155,7 @@ stateDiagram-v2
     SMOKE_CHECK --> ROLLED_BACK: Staging 探活失败
     PROD_APPROVAL --> PROD_DEPLOY: GitHub Environment 放行(保留上版 Artifact)
     PROD_DEPLOY --> PROD_VERIFY: 生产轻量探活与烟雾检查(持续窗口)
-    PROD_VERIFY --> ROLLED_BACK: 连续探活异常 -> 一键回滚 Artifact/Tag
+    PROD_VERIFY --> ROLLED_BACK: 连续探活异常 → 一键回滚 Artifact/Tag
     PROD_VERIFY --> COMPLETED: 观测窗口稳定通过
     MERGE_QUEUE --> REVIEW_FIX: 合并冲突 / 预合并 CI 失败
 
