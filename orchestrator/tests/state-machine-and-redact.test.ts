@@ -492,4 +492,80 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     });
     assert.equal(store.acquirePathLocks("yqg-agent/reddragon", "RD-AFTER", ["src"]).acquired, true);
   });
+
+  it("local 与 review 预算上限为 3 时恰好允许 3 轮返工并在第 4 次失败升级", async () => {
+    // 验证 local_verify_max_rounds=3：1 次首次实现 + 3 次 LOCAL_FIX = 4 次调用
+    let localCalls = 0;
+    const localModes: string[] = [];
+    const localRunner: AgentSandboxRunner = {
+      run: async (_adapter, _tc, task) => {
+        localCalls += 1;
+        localModes.push(task.mode);
+        return { exitCode: 10, untrustedResult: null, stderr: `fail-${localCalls}` };
+      },
+    };
+    const localOrch = new RedDragonOrchestrator({
+      repoDir,
+      adapterName: "fake",
+      trustedRef: "main",
+      policy: makePolicy("off"),
+      store,
+      runner: localRunner,
+      notifier,
+    });
+    const localOut = await localOrch.execute({ ...makeTask(baseSha), task_id: "RD-LOCAL-MAX" });
+    assert.equal(localOut.finalState, "ESCALATED");
+    assert.equal(localOut.escalationTrigger, "AUTO_REMEDIATE_EXHAUSTED");
+    assert.equal(localOut.localFixRoundsUsed, 3);
+    assert.equal(localCalls, 4);
+    assert.deepEqual(localModes, ["IMPLEMENT", "LOCAL_FIX", "LOCAL_FIX", "LOCAL_FIX"]);
+
+    // 验证 review_remediate_max_rounds=3：1 次首次评审 + 3 次 REVIEW_FIX 复审 = 4 次评审调用
+    commitFile(repoDir, "doc/review-max.md", "review\n", "docs for review max");
+    let reviewCalls = 0;
+    const reviewModes: string[] = [];
+    const reviewRunner: AgentSandboxRunner = {
+      run: async (_adapter, _tc, task) => {
+        reviewModes.push(task.mode);
+        return { exitCode: 0, untrustedResult: null, stderr: "" };
+      },
+    };
+    const reviewOrch = new RedDragonOrchestrator({
+      repoDir,
+      adapterName: "fake",
+      trustedRef: "main",
+      policy: makePolicy("off"),
+      store,
+      runner: reviewRunner,
+      notifier,
+      runDualReview: async () => {
+        reviewCalls += 1;
+        return { passed: false, blockingMessages: [`issue-${reviewCalls}`] };
+      },
+    });
+    const reviewOut = await reviewOrch.execute({ ...makeTask(baseSha), task_id: "RD-REVIEW-MAX" });
+    assert.equal(reviewOut.finalState, "ESCALATED");
+    assert.equal(reviewOut.escalationTrigger, "AUTO_REMEDIATE_EXHAUSTED");
+    assert.equal(reviewOut.reviewFixRoundsUsed, 3);
+    assert.equal(reviewCalls, 4);
+    assert.deepEqual(reviewModes, ["IMPLEMENT", "REVIEW_FIX", "REVIEW_FIX", "REVIEW_FIX"]);
+
+    // 边界：maxLocalFix=0 时首次失败立即升级，返工计数为 0
+    const zeroPolicy = makePolicy("off");
+    zeroPolicy.defaults.local_verify_max_rounds = 0;
+    const zeroOrch = new RedDragonOrchestrator({
+      repoDir,
+      adapterName: "fake",
+      trustedRef: "main",
+      policy: zeroPolicy,
+      store,
+      runner: {
+        run: async () => ({ exitCode: 10, untrustedResult: null, stderr: "fail" }),
+      },
+      notifier,
+    });
+    const zeroOut = await zeroOrch.execute({ ...makeTask(baseSha), task_id: "RD-LOCAL-ZERO" });
+    assert.equal(zeroOut.finalState, "ESCALATED");
+    assert.equal(zeroOut.localFixRoundsUsed, 0);
+  });
 });

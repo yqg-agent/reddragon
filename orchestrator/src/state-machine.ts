@@ -257,8 +257,8 @@ export class RedDragonOrchestrator {
 
         // 退出码 10：本地验证未通过 -> 独立消耗 localFixRounds 并回灌脱敏日志摘要
         if (execRes.exitCode === 10) {
-          localFixRounds += 1;
           const excerpt = redactSecrets(execRes.logExcerpt ?? execRes.stderr.slice(0, 1000));
+          // 先检查再递增：确保 maxLocalFix=3 时恰好允许 3 轮 LOCAL_FIX（而非 2 轮），且升级时计数精确等于预算上限
           if (localFixRounds >= maxLocalFix) {
             return await this.escalate({
               task,
@@ -275,6 +275,7 @@ export class RedDragonOrchestrator {
               artifactDir: execRes.archivedArtifactsDir,
             });
           }
+          localFixRounds += 1;
           task = {
             ...task,
             mode: "LOCAL_FIX",
@@ -366,7 +367,7 @@ export class RedDragonOrchestrator {
             });
             if (!reviewRes.passed) {
               previousBlockingFindings = reviewRes.blockingFindings ?? [];
-              reviewFixRounds += 1;
+              // 先检查再递增：确保 maxReviewFix=3 时恰好允许 3 轮 REVIEW_FIX（而非 2 轮），且升级时计数精确等于预算上限
               if (reviewFixRounds >= maxReviewFix) {
                 return await this.escalate({
                   task,
@@ -386,6 +387,7 @@ export class RedDragonOrchestrator {
                   artifactDir: execRes.archivedArtifactsDir,
                 });
               }
+              reviewFixRounds += 1;
               task = {
                 ...task,
                 mode: "REVIEW_FIX",
