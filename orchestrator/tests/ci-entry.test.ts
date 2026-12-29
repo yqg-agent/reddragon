@@ -314,6 +314,44 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.equal(botRes.exitCode, 10);
   });
 
+  it("PR 三点 Diff 允许滞后分支/外部 Fork（main 已前进），无共同祖先的孤儿历史仍硬阻断", async () => {
+    // 从 baseSha 切出滞后 PR 分支，再让 main 前进一步制造分叉历史
+    git(prDir, ["checkout", "-b", "fork-branch", baseSha]);
+    const forkHead = commitFile(prDir, "doc/fork-doc.md", "fork\n", "fork change");
+    git(prDir, ["checkout", "main"]);
+    const advancedBase = commitFile(prDir, "upstream.md", "upstream advance\n", "advance main");
+
+    const forkRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha: advancedBase,
+      headSha: forkHead,
+      trustedAuthor: false,
+      isFork: true,
+    });
+    assert.equal(forkRes.passed, true);
+    assert.equal(forkRes.riskLevel, "L1");
+    assert.ok(forkRes.summaryMarkdown.includes("1 个文件"));
+
+    // 孤儿提交（无共同 merge-base）仍必须硬阻断
+    git(prDir, ["checkout", "--orphan", "orphan-branch"]);
+    git(prDir, ["rm", "-rf", "."]);
+    const orphanHead = commitFile(prDir, "doc/orphan.md", "orphan\n", "orphan commit");
+    const orphanRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha: advancedBase,
+      headSha: orphanHead,
+      trustedAuthor: false,
+      isFork: true,
+    });
+    assert.equal(orphanRes.passed, false);
+    assert.equal(orphanRes.exitCode, 10);
+    assert.ok(orphanRes.summaryMarkdown.includes("merge-base"));
+  });
+
   it("buildCiDualReviewFromEnv 在未配置凭证时跳过，配置后自动构造双轨评审引擎", () => {
     const mockPolicy = {
       schema_version: "2.1",

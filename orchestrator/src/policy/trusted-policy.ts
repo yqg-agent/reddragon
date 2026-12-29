@@ -238,6 +238,11 @@ export function runHostPostCheck(params: {
   currentTests?: NormalizedTestSummary;
   /** 仅限人类维护者非 agent/* PR 使用：受保护路径不硬阻断，改升 L2 + 显著告警交 CODEOWNER 审 */
   allowProtectedPathsForMaintainer?: boolean;
+  /**
+   * 是否强制要求 baseSha 为 headSha 的直接祖先（默认 true，用于沙箱防止 Agent reset/rebase 改写历史）。
+   * GitHub PR 三点 Diff 场景应传 false（仅校验存在合法 merge-base，避免误拦落后于 main 的分支或外部 Fork PR）。
+   */
+  requireBaseIsAncestor?: boolean;
 }): HostPostCheckOutcome {
   const {
     repoDir,
@@ -248,23 +253,41 @@ export function runHostPostCheck(params: {
     baselineTests,
     currentTests,
     allowProtectedPathsForMaintainer = false,
+    requireBaseIsAncestor = true,
   } = params;
   const warnings: string[] = [];
   const observedViolations: string[] = [];
   const protectedPathsTouched: string[] = [];
 
-  // 1. 禁止改写历史
-  if (!verifyIsAncestor(repoDir, baseSha, headSha)) {
-    return {
-      ok: false,
-      violation: "FORBIDDEN_PATH_TOUCHED",
-      details: [`检测到非法历史改写：${baseSha} 不再是 ${headSha} 的祖先提交`],
-      warnings,
-      changedFiles: [],
-      totalChangedLines: 0,
-      observedViolations,
-      protectedPathsTouched,
-    };
+  // 1. 历史完整性校验：沙箱强制祖先关系；PR 三点 Diff 强制存在共同 merge-base
+  if (requireBaseIsAncestor) {
+    if (!verifyIsAncestor(repoDir, baseSha, headSha)) {
+      return {
+        ok: false,
+        violation: "FORBIDDEN_PATH_TOUCHED",
+        details: [`检测到非法历史改写：${baseSha} 不再是 ${headSha} 的祖先提交`],
+        warnings,
+        changedFiles: [],
+        totalChangedLines: 0,
+        observedViolations,
+        protectedPathsTouched,
+      };
+    }
+  } else {
+    try {
+      safeGit(repoDir, ["merge-base", baseSha, headSha]);
+    } catch {
+      return {
+        ok: false,
+        violation: "FORBIDDEN_PATH_TOUCHED",
+        details: [`未找到共同祖先（merge-base）：${baseSha} 与 ${headSha} 不在同一提交历史中`],
+        warnings,
+        changedFiles: [],
+        totalChangedLines: 0,
+        observedViolations,
+        protectedPathsTouched,
+      };
+    }
   }
 
   const changedFiles = collectChangedFiles(repoDir, baseSha, headSha);
