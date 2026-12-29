@@ -87,21 +87,25 @@ jobs:
           submodules: false
           lfs: false
 
-      - name: 4. 补拉 base.sha 确保三点 Diff 的 merge-base 完整存在
+      - name: 4. 补拉 base.sha 确保三点 Diff 的 merge-base 完整存在（Fail-Closed）
         working-directory: pr-workspace
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git -c core.hooksPath=/dev/null fetch --no-tags --depth=1 origin "$BASE_SHA" || true
+          git -c core.hooksPath=/dev/null fetch --no-tags origin "$BASE_SHA"
+          git -c core.hooksPath=/dev/null merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
 
       - name: 5. 运行 Zone 1 不可变只读门禁容器（Gitleaks + 离线 Semgrep + 双轨评审）
         env:
           GATE_IMAGE: ${{ inputs.gate_image }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           AUTHOR_ASSOC: ${{ github.event.pull_request.author_association }}
+          AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           STATE_HMAC_KEY: ${{ secrets.STATE_HMAC_KEY }}
         run: |
@@ -127,6 +131,8 @@ jobs:
             --read-only \
             --tmpfs /tmp:rw,noexec,nosuid,size=512m \
             -e HOME=/tmp \
+            -e SEMGREP_SEND_METRICS=off \
+            -e SEMGREP_ENABLE_VERSION_CHECK=0 \
             --cap-drop=ALL \
             --security-opt=no-new-privileges \
             --cpus=2 --memory=2g --pids-limit=128 \
@@ -137,6 +143,9 @@ jobs:
             -e GITHUB_STEP_SUMMARY=/work/io/step-summary.md \
             -e BASE_SHA="$BASE_SHA" \
             -e HEAD_SHA="$HEAD_SHA" \
+            -e HEAD_REF="$HEAD_REF" \
+            -e IS_FORK="$IS_FORK" \
+            -e AUTHOR_LOGIN="$AUTHOR_LOGIN" \
             -e TRUSTED_AUTHOR="$TRUSTED_AUTHOR" \
             -e SKIP_AI="$SKIP_AI" \
             -e LLM_API_KEY="$LLM_API_KEY" \
@@ -158,6 +167,9 @@ jobs:
                 --trusted-ref HEAD \
                 --base-sha "$BASE_SHA" \
                 --head-sha "$HEAD_SHA" \
+                --head-ref "$HEAD_REF" \
+                --is-fork "$IS_FORK" \
+                --author-login "$AUTHOR_LOGIN" \
                 --trusted-author "$TRUSTED_AUTHOR" \
                 --skip-ai-review "$SKIP_AI" \
                 --gitleaks-report /work/io/gitleaks.json \
@@ -216,6 +228,8 @@ jobs:
             --read-only \
             --tmpfs /tmp:rw,noexec,nosuid,size=128m \
             -e HOME=/tmp \
+            -e SEMGREP_SEND_METRICS=off \
+            -e SEMGREP_ENABLE_VERSION_CHECK=0 \
             --cap-drop=ALL \
             --security-opt=no-new-privileges \
             -v "${GITHUB_WORKSPACE}/.reddragon-policy:/work/policy:ro" \

@@ -59,6 +59,67 @@ const TRUSTED_POLICY_FILES = [
 const REDACTABLE_EXTS = new Set([".log", ".json", ".txt", ".md", ".xml", ".csv", ".yaml", ".yml"]);
 /** 单个归档文件大小上限（10MB） */
 const MAX_ARCHIVE_FILE_BYTES = 10 * 1024 * 1024;
+/** 日志摘要读取上限（256KB） */
+const MAX_EXCERPT_FILE_BYTES = 256 * 1024;
+/** stderr 内存滚动缓冲上限：保留前 64KB + 尾 192KB = 256KB */
+const MAX_STDERR_HEAD_BYTES = 64 * 1024;
+const MAX_STDERR_TAIL_BYTES = 192 * 1024;
+
+/** 安全读取普通文件（拒绝符号链接并限制最大字节数），供日志摘要复用 */
+export function readRegularFileSafely(filePath: string, maxBytes: number): string | null {
+  if (!existsSync(filePath)) return null;
+  const stat = lstatSync(filePath);
+  if (stat.isSymbolicLink() || !stat.isFile()) return null;
+  const buf = readFileSync(filePath);
+  if (buf.byteLength <= maxBytes) return buf.toString("utf-8");
+  return `${buf.subarray(0, maxBytes).toString("utf-8")}\n...[文件内容超出 ${maxBytes} 字节上限，已截断]`;
+}
+
+/** 构造有界 stderr 滚动收集器：按字节硬限前 64KB + 尾 192KB = 256KB，防止失控容器打爆宿主机内存 */
+export function createBoundedStderrCollector(
+  maxHeadBytes = MAX_STDERR_HEAD_BYTES,
+  maxTailBytes = MAX_STDERR_TAIL_BYTES
+): {
+  append(chunk: Buffer): void;
+  getText(): string;
+  isTruncated(): boolean;
+  getBufferedBytes(): number;
+} {
+  let headBuf = Buffer.alloc(0);
+  let tailBuf = Buffer.alloc(0);
+  let truncated = false;
+
+  const pushTail = (part: Buffer): void => {
+    if (part.byteLength === 0) return;
+    const combined = Buffer.concat([tailBuf, part]);
+    if (combined.byteLength > maxTailBytes) {
+      truncated = true;
+      tailBuf = Buffer.from(combined.subarray(combined.byteLength - maxTailBytes));
+    } else {
+      tailBuf = combined;
+    }
+  };
+
+  return {
+    append(chunk: Buffer): void {
+      if (headBuf.byteLength < maxHeadBytes) {
+        const need = maxHeadBytes - headBuf.byteLength;
+        headBuf = Buffer.concat([headBuf, chunk.subarray(0, need)]);
+        pushTail(chunk.subarray(need));
+        return;
+      }
+      pushTail(chunk);
+    },
+    getText(): string {
+      if (!truncated) {
+        return `${headBuf.toString("utf-8")}${tailBuf.toString("utf-8")}`;
+      }
+      return `${headBuf.toString("utf-8")}\n...[stderr 超出 ${maxHeadBytes + maxTailBytes} 字节上限，中间内容已截断]...\n${tailBuf.toString("utf-8")}`;
+    },
+    isTruncated: () => truncated,
+    getBufferedBytes: () => headBuf.byteLength + tailBuf.byteLength,
+  };
+}
 
 /**
  * 零凭据 Docker 沙箱运行器：
@@ -109,9 +170,9 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
         task.budgets.max_wall_time_sec * 1000
       );
 
-      // 无论退出码为何值，先脱敏归档产物再清理临时目录
+      // 无论退出码为何值，先脱敏归档产物再清理临时目录；摘要优先读取安全归档后的 verify.log
       const archivedDir = this.archiveArtifacts(task, artifactsDir, stderr);
-      const logExcerpt = this.buildExcerpt(artifactsDir, stderr);
+      const logExcerpt = this.buildExcerpt(archivedDir, stderr);
 
       if (timedOut) {
         return {
@@ -315,11 +376,10 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     }
   }
 
-  private buildExcerpt(artifactsDir: string, stderr: string): string {
-    const verifyLog = join(artifactsDir, "verify.log");
-    const raw = existsSync(verifyLog)
-      ? `${readFileSync(verifyLog, "utf-8")}\n${stderr}`
-      : stderr;
+  private buildExcerpt(archivedDir: string, stderr: string): string {
+    const verifyLog = join(archivedDir, "verify.log");
+    const safeContent = readRegularFileSafely(verifyLog, MAX_EXCERPT_FILE_BYTES);
+    const raw = safeContent !== null ? `${safeContent}\n${stderr}` : stderr;
     return buildSafeLogExcerpt(raw);
   }
 
@@ -330,12 +390,14 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     timeoutMs: number
   ): Promise<{ exitCode: number; stderr: string; timedOut: boolean }> {
     return new Promise((resolve) => {
-      const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
-      let stderr = "";
+      // stdout 置为 ignore，避免未消费管道缓冲区写满（Linux 默认 64KB）导致子进程阻塞死锁
+      const child = spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
+      const stderrCollector = createBoundedStderrCollector();
       let timedOut = false;
 
+      // 持续消费 stderr 流（防止写管道阻塞），但内存累计硬限 256KB（前 64KB + 尾 192KB）
       child.stderr.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf-8");
+        stderrCollector.append(chunk);
       });
 
       const timer = setTimeout(() => {
@@ -350,15 +412,17 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
         }
       }, timeoutMs);
 
-      child.on("close", (code) => {
+      const finish = (code: number | null, extraMsg?: string): void => {
         clearTimeout(timer);
-        resolve({ exitCode: code ?? 40, stderr, timedOut });
-      });
+        resolve({
+          exitCode: code ?? 40,
+          stderr: extraMsg ?? stderrCollector.getText(),
+          timedOut,
+        });
+      };
 
-      child.on("error", (err) => {
-        clearTimeout(timer);
-        resolve({ exitCode: 40, stderr: err.message, timedOut: false });
-      });
+      child.on("close", (code) => finish(code));
+      child.on("error", (err) => finish(40, err.message));
     });
   }
 }

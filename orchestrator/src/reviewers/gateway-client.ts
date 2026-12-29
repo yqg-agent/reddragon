@@ -1,4 +1,5 @@
 import type { LlmReviewClient } from "./dual-review.js";
+import { validateSingleModelEndpoint } from "../policy/trusted-policy.js";
 import { redactSecrets } from "../runner/redact.js";
 import type { SecurityPolicyConfig } from "../types.js";
 
@@ -52,6 +53,11 @@ export class CompliantGatewayReviewClient implements LlmReviewClient {
     this.maxResponseBytes = opts.maxResponseBytes ?? 2 * 1024 * 1024;
   }
 
+  /** 解析某模型实际出网的目标端点 URL，供上层异构校验与出网拦截共用 */
+  resolveEndpointUrl(modelId: string): string {
+    return this.resolveRoute(modelId).baseUrl;
+  }
+
   /** 发送结构化 JSON 请求并做白名单、多端点路由与超时保护 */
   async completeJson<T>(params: {
     model: string;
@@ -59,8 +65,8 @@ export class CompliantGatewayReviewClient implements LlmReviewClient {
     userPrompt: string;
     timeoutMs: number;
   }): Promise<T> {
-    this.assertModelCompliant(params.model);
     const target = this.resolveRoute(params.model);
+    this.assertModelCompliant(params.model, target.baseUrl);
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), params.timeoutMs);
@@ -135,25 +141,15 @@ export class CompliantGatewayReviewClient implements LlmReviewClient {
     };
   }
 
-  private assertModelCompliant(modelId: string): void {
-    const entry = this.opts.securityPolicy.allowed_models.find((m) => m.id === modelId);
-    if (!entry) {
-      throw new Error(`合规拦截：模型未在白名单内 (${modelId})`);
-    }
-    const allowedTiers = new Set(
-      this.opts.securityPolicy.data_residency.allowed_residency_tiers
-    );
-    if (!allowedTiers.has(entry.residency)) {
-      throw new Error(`合规拦截：模型 ${modelId} 数据驻留层级未获批准 (${entry.residency})`);
-    }
-    if (
-      this.opts.securityPolicy.data_residency.enforce_no_cross_border &&
-      entry.residency === "global_zdr"
-    ) {
-      throw new Error(`合规拦截：强制不出境模式下禁止调用 global_zdr 模型 (${modelId})`);
-    }
-    if (entry.residency === "global_zdr" && entry.zero_data_retention !== true) {
-      throw new Error(`合规拦截：global_zdr 模型必须显式声明 zero_data_retention: true (${modelId})`);
+  private assertModelCompliant(modelId: string, endpointUrl: string): void {
+    const check = validateSingleModelEndpoint({
+      modelId,
+      endpointUrl,
+      securityPolicy: this.opts.securityPolicy,
+      label: "模型",
+    });
+    if (!check.ok) {
+      throw new Error(`合规拦截：${check.reason}`);
     }
   }
 }

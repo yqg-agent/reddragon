@@ -109,7 +109,7 @@ function makeBaseSec(): SecurityPolicyConfig {
         anthropic: ["claude-"],
         openai: ["gpt-"],
       },
-      loopback_hosts: ["127.0.0.1", "localhost"],
+      loopback_hosts: ["127.0.0.1", "localhost", "::1"],
     },
     scanner_mapping: {
       gitleaks: { default: "Important" },
@@ -248,11 +248,33 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
         codingModelId: "deepseek-chat",
         securityModelId: "deepseek-reasoner",
         securityPolicy: sec,
+        codingEndpointUrl: "https://api.deepseek.com/v1",
+        securityEndpointUrl: "https://api.deepseek.com/v1",
       }).ok,
       false
     );
 
-    // loopback_only 拦截公网域名，放行本机回环并给同家族告警
+    // 公有云缺失 URL 或使用明文 HTTP 必须 Fail-Closed 拒绝
+    assert.equal(
+      validateCompliantHeterogeneousPair({
+        codingModelId: "deepseek-chat",
+        securityModelId: "claude-sonnet-4-5",
+        securityPolicy: sec,
+      }).ok,
+      false
+    );
+    assert.equal(
+      validateCompliantHeterogeneousPair({
+        codingModelId: "deepseek-chat",
+        securityModelId: "claude-sonnet-4-5",
+        securityPolicy: sec,
+        codingEndpointUrl: "http://api.deepseek.com/v1",
+        securityEndpointUrl: "https://api.anthropic.com",
+      }).ok,
+      false
+    );
+
+    // loopback_only 拦截公网域名与缺失 URL，放行 IPv4/IPv6 本机回环并给同家族告警
     const localSec = structuredClone(sec);
     localSec.model_policy!.mode = "loopback_only";
     assert.equal(
@@ -261,6 +283,16 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
         securityModelId: "qwen2.5-coder",
         securityPolicy: localSec,
         codingEndpointUrl: "https://api.openai.com/v1",
+        securityEndpointUrl: "http://127.0.0.1:11434/v1",
+      }).ok,
+      false
+    );
+    assert.equal(
+      validateCompliantHeterogeneousPair({
+        codingModelId: "my-local-model",
+        securityModelId: "my-local-model",
+        securityPolicy: localSec,
+        codingEndpointUrl: "http://127.0.0.1:11434/v1",
       }).ok,
       false
     );
@@ -269,9 +301,63 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
       securityModelId: "my-local-model",
       securityPolicy: localSec,
       codingEndpointUrl: "http://127.0.0.1:11434/v1",
+      securityEndpointUrl: "http://[::1]:11434/v1",
     });
     assert.equal(localOk.ok, true);
     assert.ok(localOk.warning);
+  });
+
+  it("mergeModelPolicyMode 3x3 偏序拒绝 loopback_only 切公网，且域名白名单大小写归一化取交集", () => {
+    const baseSec = makeBaseSec();
+    baseSec.model_policy!.mode = "endpoint_and_prefix";
+    baseSec.model_policy!.allowed_endpoint_hosts = ["API.OPENAI.COM", "evil.example.com"];
+
+    // 底线 loopback_only 严禁被下层切换为 endpoint_and_prefix 或 strict_id
+    const lockedLocal = mergeSecurityPolicyMonotonic(baseSec, [
+      {
+        model_policy_mode: "loopback_only",
+        allowed_endpoint_hosts: ["api.openai.com", "api.anthropic.com"],
+      },
+    ]);
+    assert.equal(lockedLocal.policy.model_policy?.mode, "loopback_only");
+    assert.deepEqual(lockedLocal.policy.model_policy?.allowed_endpoint_hosts, ["api.openai.com"]);
+
+    // 交集为空时保留 []（Fail-Closed）
+    const emptyIntersect = mergeSecurityPolicyMonotonic(baseSec, [
+      {
+        allowed_endpoint_hosts: ["api.zhipu.example"],
+      },
+    ]);
+    assert.deepEqual(emptyIntersect.policy.model_policy?.allowed_endpoint_hosts, []);
+
+    // Policy Diff Guard 检出切离 loopback_only、新增域名、扩大可信作者与 global_zdr 放宽
+    const baseRisk = makeBaseRisk();
+    const headRisk = structuredClone(baseRisk);
+    headRisk.trusted_authors.users.push("new-outsider");
+
+    const guardBaseSec = makeBaseSec();
+    guardBaseSec.model_policy!.mode = "loopback_only";
+    const guardHeadSec = structuredClone(guardBaseSec);
+    guardHeadSec.model_policy!.mode = "endpoint_and_prefix";
+    guardHeadSec.model_policy!.allowed_endpoint_hosts!.push("new-evil.example.com");
+    guardHeadSec.allowed_models.push({
+      id: "new-zdr",
+      provider_family: "openai",
+      residency: "global_zdr",
+      zero_data_retention: true,
+      roles: ["coding"],
+    });
+    const findings = detectPolicyWeakening({
+      baseRisk,
+      headRisk,
+      baseSecurity: guardBaseSec,
+      headSecurity: guardHeadSec,
+    });
+    const fields = new Set(findings.map((f) => f.field));
+    assert.ok(fields.has("model_policy.mode"));
+    assert.ok(fields.has("model_policy.allowed_endpoint_hosts"));
+    assert.ok(fields.has("trusted_authors.users"));
+    assert.ok(fields.has("allowed_models.new-zdr"));
   });
 
   it("loadEffectiveConfigBundle 从受保护主干加载并应用 Preset 底线", () => {

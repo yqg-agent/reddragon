@@ -119,12 +119,17 @@ export interface CiGateInput {
   /** PR 源分支名（用于识别 agent/* 自动分支，严禁其绕过受保护路径硬阻断） */
   headRef?: string;
   trustedAuthor: boolean;
+  /** PR 作者 GitHub 登录名（用于在个人仓按受保护主干 trusted_authors.users 精确放行维护者，严禁放宽全局 COLLABORATOR） */
+  authorLogin?: string;
+  /** 是否为外部 Fork PR（Fork PR 永远不享 trusted_authors.users 放行） */
+  isFork?: boolean;
   gitleaksReportPath?: string;
   semgrepReportPath?: string;
   /** 可选：注入双轨评审引擎（配置网关后自动启用 AI Bug + 可靠性 + 异构安全评审） */
   dualReview?: {
     engine: DualReviewEngine;
     codingModelId: string;
+    codingEndpointUrl?: string;
   };
 }
 
@@ -155,10 +160,21 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
   const policy = loadTrustedPolicy(input.trustedRepoDir, input.trustedRef);
   const securityPolicy = loadTrustedSecurityPolicy(input.trustedRepoDir, input.trustedRef);
 
-  // 仅允许人类维护者（trustedAuthor=true）且非 agent/* 自动分支在修改受保护路径时升为 L2 + CODEOWNER 审批；
-  // Agent 自动分支与非可信作者触碰受保护路径一律维持硬阻断（exit 10）。
+  // 仅允许人类维护者且非 agent/* 自动分支、非 Fork PR 在修改受保护路径时升为 L2 + CODEOWNER 审批；
+  // 个人仓没有 MEMBER 角色时，允许命中受保护主干 trusted_authors.users（排除 [bot]）的同仓维护者精确放行。
   const isAgentBranch = Boolean(input.headRef && input.headRef.startsWith("agent/"));
-  const allowProtectedForMaintainer = input.trustedAuthor && !isAgentBranch;
+  const normalizedLogin = input.authorLogin?.trim().toLowerCase() ?? "";
+  const isBotLogin = normalizedLogin.endsWith("[bot]");
+  const inTrustedUsers =
+    !input.isFork &&
+    !isAgentBranch &&
+    normalizedLogin.length > 0 &&
+    !isBotLogin &&
+    (policy.trusted_authors.users ?? []).some(
+      (u) => u.trim().toLowerCase() === normalizedLogin
+    );
+  const effectiveTrustedAuthor = input.trustedAuthor || inTrustedUsers;
+  const allowProtectedForMaintainer = effectiveTrustedAuthor && !isAgentBranch && !input.isFork;
 
   const postCheck = runHostPostCheck({
     repoDir: input.prRepoDir,
@@ -172,7 +188,7 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
   const riskLevel = evaluateRiskLevel(
     postCheck.changedFiles,
     postCheck.totalChangedLines,
-    input.trustedAuthor,
+    effectiveTrustedAuthor,
     policy
   );
 
@@ -193,6 +209,7 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
       headSha: input.headSha,
       riskLevel: diffTooLarge ? "L2" : riskLevel,
       codingModelId: input.dualReview.codingModelId,
+      codingEndpointUrl: input.dualReview.codingEndpointUrl,
       changedFiles: postCheck.changedFiles.map((f) => f.path),
       policy,
       securityPolicy,
@@ -227,7 +244,7 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
 
   const summaryLines = [
     `### RedDragon 可信门禁结果：${checkRunTitle}`,
-    `- 风险等级：**${effectiveRisk}**（可信作者：${input.trustedAuthor ? "是" : "否"}）`,
+    `- 风险等级：**${effectiveRisk}**（可信作者：${effectiveTrustedAuthor ? "是" : "否"}）`,
     `- 真实变更：${postCheck.changedFiles.length} 个文件 / ${postCheck.totalChangedLines} 行`,
     `- 宿主机后置校验：${postCheck.ok ? "通过" : `阻断 (${postCheck.violation})`}`,
     `- 确定性安全扫描：${blockingSecurityFindings.length} Important / ${allSec.length - blockingSecurityFindings.length} 其他`,
@@ -340,6 +357,7 @@ export function buildCiDualReviewFromEnv(
       securityReviewerModelId,
     }),
     codingModelId,
+    codingEndpointUrl: llm.resolveEndpointUrl(codingModelId),
   };
 }
 
@@ -368,6 +386,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     headSha,
     headRef: parseArg("--head-ref"),
     trustedAuthor: parseArg("--trusted-author") === "true",
+    authorLogin: parseArg("--author-login"),
+    isFork: parseArg("--is-fork") === "true",
     gitleaksReportPath: parseArg("--gitleaks-report"),
     semgrepReportPath: parseArg("--semgrep-report"),
     dualReview,

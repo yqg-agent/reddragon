@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import YAML from "yaml";
 import { resolveAssetPath, verifyAssetManifest } from "../src/assets.js";
 import { checkMinimumNodeVersion, checkSqliteRuntime, runCli } from "../src/cli.js";
 
@@ -74,5 +75,30 @@ describe("CLI 版本守卫、资产定位器与 init 模板生成", () => {
     assert.equal(existsSync(join(repo, ".github/workflows/reddragon-gate.yml")), true);
     const wf = readFileSync(join(repo, ".github/workflows/reddragon-gate.yml"), "utf-8");
     assert.ok(wf.includes("reusable-gate.yml"));
+
+    // 静态交叉测试：解析真实 reusable-gate.yml 的 required inputs，防止 cmdInit 模板漂移
+    const reusableRaw = readFileSync(resolveAssetPath(".github/workflows/reusable-gate.yml"), "utf-8");
+    const reusableDoc = YAML.parse(reusableRaw) as {
+      on?: { workflow_call?: { inputs?: Record<string, { required?: boolean }> } };
+    };
+    const requiredInputs = Object.entries(reusableDoc.on?.workflow_call?.inputs ?? {})
+      .filter(([, meta]) => meta?.required === true)
+      .map(([name]) => name);
+    const generatedDoc = YAML.parse(wf) as {
+      jobs?: Record<string, { with?: Record<string, unknown> }>;
+    };
+    assert.ok(generatedDoc.jobs?.gate, "生成的工作流必须包含 gate job");
+    assert.ok(generatedDoc.jobs?.["confirm-l2"], "生成的工作流必须包含 confirm-l2 job");
+    for (const req of requiredInputs) {
+      assert.ok(
+        generatedDoc.jobs.gate.with && req in generatedDoc.jobs.gate.with,
+        `gate job 缺少 reusable-gate.yml 必填 input: ${req}`
+      );
+      assert.ok(
+        generatedDoc.jobs["confirm-l2"].with && req in generatedDoc.jobs["confirm-l2"].with,
+        `confirm-l2 job 缺少 reusable-gate.yml 必填 input: ${req}`
+      );
+    }
+    assert.match(String(generatedDoc.jobs.gate.with?.gate_image), /@sha256:[0-9a-f]{64}$/);
   });
 });

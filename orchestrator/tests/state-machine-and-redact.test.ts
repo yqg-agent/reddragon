@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { DockerSandboxRunner } from "../src/runner/docker-runner.js";
+import {
+  createBoundedStderrCollector,
+  DockerSandboxRunner,
+  readRegularFileSafely,
+} from "../src/runner/docker-runner.js";
 import { redactSecrets } from "../src/runner/redact.js";
 import { RedDragonOrchestrator } from "../src/state-machine.js";
 import { SqliteStateStore } from "../src/store/sqlite-store.js";
@@ -191,6 +195,45 @@ describe("redactSecrets 与 DockerSandboxRunner 参数安全测试", () => {
     const goArgs = goRunner.buildDockerArgs("rd-go", "claude-code", "rd-sandbox-go:latest", "/tmp/io", "/tmp/policy", "go");
     assert.ok(goArgs.some((a) => a.startsWith("NO_PROXY=") && a.includes("llm.corp.internal")));
     assert.ok(goArgs.includes("/tmp:rw,nosuid,size=1g"));
+  });
+
+  it("readRegularFileSafely 拒绝符号链接并截断超大文件（>256KB）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "rd-safe-read-"));
+    try {
+      const secretFile = join(dir, "secret.txt");
+      const linkFile = join(dir, "verify.log");
+      writeFileSync(secretFile, "TOP_SECRET_VALUE", "utf-8");
+      symlinkSync(secretFile, linkFile);
+      assert.equal(readRegularFileSafely(linkFile, 256 * 1024), null);
+
+      const bigFile = join(dir, "big.log");
+      writeFileSync(bigFile, "A".repeat(300 * 1024), "utf-8");
+      const text = readRegularFileSafely(bigFile, 256 * 1024);
+      assert.ok(text !== null);
+      assert.ok(text.includes("已截断"));
+      assert.ok(text.startsWith("A".repeat(1024)));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("createBoundedStderrCollector 在 1MB 持续流下硬限 256KB 并保留首尾窗口", () => {
+    const collector = createBoundedStderrCollector();
+    const headMarker = "HEAD_MARKER_";
+    const tailMarker = "_TAIL_MARKER";
+    collector.append(Buffer.from(headMarker, "utf-8"));
+    const chunk = Buffer.alloc(32 * 1024, "x");
+    for (let i = 0; i < 32; i += 1) {
+      collector.append(chunk);
+    }
+    collector.append(Buffer.from(tailMarker, "utf-8"));
+
+    assert.equal(collector.isTruncated(), true);
+    assert.equal(collector.getBufferedBytes(), 256 * 1024);
+    const output = collector.getText();
+    assert.ok(output.startsWith(headMarker));
+    assert.ok(output.includes("已截断"));
+    assert.ok(output.endsWith(tailMarker));
   });
 });
 

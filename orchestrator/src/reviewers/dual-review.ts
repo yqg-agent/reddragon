@@ -46,6 +46,8 @@ export interface LlmReviewClient {
     userPrompt: string;
     timeoutMs: number;
   }): Promise<T>;
+  /** 可选：解析指定模型实际请求的目标端点 URL，供安全评审前置域名白名单校验 */
+  resolveEndpointUrl?(modelId: string): string;
 }
 
 export interface DualReviewInput {
@@ -60,6 +62,8 @@ export interface DualReviewInput {
   riskLevel: RiskLevel;
   /** 来自内部私有化 LLM 网关审计日志的真实编码模型 ID */
   codingModelId: string;
+  /** 可选：编码模型实际调用端点 URL（endpoint_and_prefix / loopback_only 模式下必填，缺失 Fail-Closed） */
+  codingEndpointUrl?: string;
   changedFiles: string[];
   policy: RiskPolicyConfig;
   securityPolicy: SecurityPolicyConfig;
@@ -169,12 +173,17 @@ export class DualReviewEngine {
       levelPolicy.require_heterogeneous_security_review &&
       input.policy.gate_modes.ai_security_review !== "off";
 
-    // 若需要 AI 安全语义评审，强制执行“数据不出境白名单 + 不同厂商家族”校验
+    // 若需要 AI 安全语义评审，强制执行“模型准入 + 端点白名单 + 不同厂商家族”校验
     if (runSecurityLlm) {
+      const securityEndpointUrl = this.opts.llm.resolveEndpointUrl?.(
+        this.opts.securityReviewerModelId
+      );
       const check = validateCompliantHeterogeneousPair({
         codingModelId: input.codingModelId,
         securityModelId: this.opts.securityReviewerModelId,
         securityPolicy: input.securityPolicy,
+        codingEndpointUrl: input.codingEndpointUrl,
+        securityEndpointUrl,
       });
       if (!check.ok) {
         throw new Error(`安全评审前置合规校验失败：${check.reason}`);

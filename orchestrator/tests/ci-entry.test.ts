@@ -27,7 +27,7 @@ trusted_policy_origin:
   protected_files: ["policies/**", "AGENTS.md"]
 trusted_authors:
   teams: ["maintainers"]
-  users: []
+  users: ["Yqghlx"]
   allow_bots: []
 defaults:
   infra_retry_limit: 2
@@ -250,6 +250,68 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     });
     assert.equal(untrustedRes.passed, false);
     assert.equal(untrustedRes.exitCode, 10);
+  });
+
+  it("个人仓 trusted_authors.users 可精确放行同仓人类维护者，但 Fork / agent/* / Bot 仍硬阻断", async () => {
+    const protectedHead = commitFile(prDir, "AGENTS.md", "# updated\n", "touch protected");
+
+    // 同仓白名单登录名（即使 author_association 为 COLLABORATOR -> trustedAuthor=false）允许升 L2
+    const allowedRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha: protectedHead,
+      trustedAuthor: false,
+      authorLogin: "yqghlx",
+      isFork: false,
+    });
+    assert.equal(allowedRes.passed, true);
+    assert.equal(allowedRes.riskLevel, "L2");
+    assert.ok(allowedRes.summaryMarkdown.includes("可信作者：是"));
+
+    // 外部 Fork PR 即使同名也不放行
+    const forkRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha: protectedHead,
+      trustedAuthor: false,
+      authorLogin: "Yqghlx",
+      isFork: true,
+    });
+    assert.equal(forkRes.passed, false);
+    assert.equal(forkRes.exitCode, 10);
+
+    // agent/* 自动分支即使同名也不放行
+    const agentRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha: protectedHead,
+      headRef: "agent/rd-1",
+      trustedAuthor: false,
+      authorLogin: "Yqghlx",
+      isFork: false,
+    });
+    assert.equal(agentRes.passed, false);
+    assert.equal(agentRes.exitCode, 10);
+
+    // Bot 账号即使误入名单也不放行
+    const botRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha: protectedHead,
+      trustedAuthor: false,
+      authorLogin: "dependabot[bot]",
+      isFork: false,
+    });
+    assert.equal(botRes.passed, false);
+    assert.equal(botRes.exitCode, 10);
   });
 
   it("buildCiDualReviewFromEnv 在未配置凭证时跳过，配置后自动构造双轨评审引擎", () => {

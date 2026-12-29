@@ -467,23 +467,130 @@ export function resolveProviderFamilyByPrefix(
   return null;
 }
 
-/** 校验目标网关 URL 主机是否位于允许列表 */
-function isEndpointHostAllowed(endpointUrl: string | undefined, allowedHosts: string[]): boolean {
-  if (!endpointUrl) return false;
-  try {
-    const host = new URL(endpointUrl).hostname.toLowerCase();
-    return allowedHosts.some((allowed) => allowed.toLowerCase() === host);
-  } catch {
-    return false;
+/** 归一化 URL 主机名（小写并剥离 IPv6 方括号，如 [::1] -> ::1） */
+function normalizeHostname(hostname: string): string {
+  const lower = hostname.trim().toLowerCase();
+  if (lower.startsWith("[") && lower.endsWith("]")) {
+    return lower.slice(1, -1);
   }
+  return lower;
+}
+
+/** 校验目标网关 URL 主机是否位于允许列表 */
+function isEndpointHostAllowed(
+  endpointUrl: string | undefined,
+  allowedHosts: string[],
+  options: { requireHttps?: boolean } = {}
+): { ok: boolean; reason?: string } {
+  if (!endpointUrl || !endpointUrl.trim()) {
+    return { ok: false, reason: "缺少端点 URL（Fail-Closed 拒绝）" };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(endpointUrl);
+  } catch {
+    return { ok: false, reason: `非法端点 URL: ${endpointUrl}` };
+  }
+  if (options.requireHttps && parsed.protocol !== "https:") {
+    return {
+      ok: false,
+      reason: `endpoint_and_prefix 模式强制使用 HTTPS，拒绝明文协议 (${parsed.protocol}): ${endpointUrl}`,
+    };
+  }
+  const host = normalizeHostname(parsed.hostname);
+  const allowed = allowedHosts.some((h) => normalizeHostname(h) === host);
+  if (!allowed) {
+    return { ok: false, reason: `端点域名未在允许白名单内: ${host}` };
+  }
+  return { ok: true };
+}
+
+/**
+ * 单源真相：校验单个模型与其实际调用端点是否满足安全与驻留策略。
+ * - strict_id：逐模型 ID 精确匹配 allowed_models、角色、驻留层级与 ZDR；
+ * - endpoint_and_prefix：强制端点 URL 非空且为 HTTPS，域名命中 allowed_endpoint_hosts，模型匹配厂商前缀；
+ * - loopback_only：强制端点 URL 非空，主机名（兼容 IPv6 ::1）命中 loopback_hosts。
+ */
+export function validateSingleModelEndpoint(params: {
+  modelId: string;
+  endpointUrl?: string;
+  role?: "coding" | "bug_review" | "voter" | "security_review";
+  securityPolicy: SecurityPolicyConfig;
+  label?: string;
+}): { ok: boolean; providerFamily?: string | null; reason?: string } {
+  const { modelId, endpointUrl, role, securityPolicy } = params;
+  const label = params.label ?? "模型";
+  const mode = securityPolicy.model_policy?.mode ?? "strict_id";
+  const prefixMap = securityPolicy.model_policy?.provider_family_prefixes ?? {};
+
+  if (mode === "loopback_only") {
+    const loopbackHosts = securityPolicy.model_policy?.loopback_hosts ?? [
+      "127.0.0.1",
+      "localhost",
+      "host.docker.internal",
+      "::1",
+    ];
+    const hostCheck = isEndpointHostAllowed(endpointUrl, loopbackHosts);
+    if (!hostCheck.ok) {
+      return {
+        ok: false,
+        reason: `${label}在 loopback_only 模式下校验失败：${hostCheck.reason}`,
+      };
+    }
+    const family =
+      securityPolicy.allowed_models.find((m) => m.id === modelId)?.provider_family ??
+      resolveProviderFamilyByPrefix(modelId, prefixMap);
+    return { ok: true, providerFamily: family };
+  }
+
+  if (mode === "endpoint_and_prefix") {
+    const allowedHosts = securityPolicy.model_policy?.allowed_endpoint_hosts ?? [];
+    const hostCheck = isEndpointHostAllowed(endpointUrl, allowedHosts, { requireHttps: true });
+    if (!hostCheck.ok) {
+      return {
+        ok: false,
+        reason: `${label}在 endpoint_and_prefix 模式下校验失败：${hostCheck.reason}`,
+      };
+    }
+    const family =
+      securityPolicy.allowed_models.find((m) => m.id === modelId)?.provider_family ??
+      resolveProviderFamilyByPrefix(modelId, prefixMap);
+    if (!family) {
+      return {
+        ok: false,
+        reason: `${label}未匹配任何已知厂商前缀或白名单: ${modelId}`,
+      };
+    }
+    return { ok: true, providerFamily: family };
+  }
+
+  // 默认 strict_id：逐模型 ID 精确白名单校验（最严基线）
+  const entry = securityPolicy.allowed_models.find((m) => m.id === modelId);
+  if (!entry) {
+    return { ok: false, reason: `${label}未在合规白名单内: ${modelId}` };
+  }
+  const allowedTiers = new Set(securityPolicy.data_residency.allowed_residency_tiers);
+  if (!allowedTiers.has(entry.residency)) {
+    return { ok: false, reason: `${label}数据驻留层级未获批准: ${entry.residency}` };
+  }
+  if (securityPolicy.data_residency.enforce_no_cross_border && entry.residency === "global_zdr") {
+    return { ok: false, reason: `${label}在强制不出境模式下禁止使用 global_zdr: ${entry.id}` };
+  }
+  if (entry.residency === "global_zdr" && entry.zero_data_retention !== true) {
+    return {
+      ok: false,
+      reason: `${label}使用 global_zdr 时必须声明 zero_data_retention: true (${entry.id})`,
+    };
+  }
+  if (role && !entry.roles.includes(role)) {
+    return { ok: false, reason: `${label}未被授权用于 ${role} 角色: ${modelId}` };
+  }
+  return { ok: true, providerFamily: entry.provider_family };
 }
 
 /**
  * 校验编码模型与安全语义评审模型是否同时满足：
- * 1. 按 model_policy.mode（默认 strict_id）校验准入边界：
- *    - strict_id：逐模型精确匹配 allowed_models + 数据驻留层级 + ZDR；
- *    - endpoint_and_prefix：锁定可信出口域名（如传入端点），允许前缀匹配并强制异构厂商家族；
- *    - loopback_only：仅放行本机回环端点，禁止任何公网外连；
+ * 1. 各自通过 validateSingleModelEndpoint 单源合规校验（endpoint_and_prefix / loopback_only 缺失 URL 直接 Fail-Closed）；
  * 2. 异构要求下属于不同厂商家族（provider_family）。
  */
 export function validateCompliantHeterogeneousPair(params: {
@@ -503,27 +610,32 @@ export function validateCompliantHeterogeneousPair(params: {
 
   const mode = securityPolicy.model_policy?.mode ?? "strict_id";
 
+  const codingCheck = validateSingleModelEndpoint({
+    modelId: codingModelId,
+    endpointUrl: codingEndpointUrl,
+    securityPolicy,
+    label: "编码模型",
+  });
+  if (!codingCheck.ok) {
+    return { ok: false, reason: codingCheck.reason };
+  }
+
+  const securityCheck = validateSingleModelEndpoint({
+    modelId: securityModelId,
+    endpointUrl: securityEndpointUrl,
+    role: "security_review",
+    securityPolicy,
+    label: "安全评审模型",
+  });
+  if (!securityCheck.ok) {
+    return { ok: false, reason: securityCheck.reason };
+  }
+
+  const codingFamily = codingCheck.providerFamily ?? null;
+  const securityFamily = securityCheck.providerFamily ?? null;
+
   if (mode === "loopback_only") {
-    const loopbackHosts = securityPolicy.model_policy?.loopback_hosts ?? [
-      "127.0.0.1",
-      "localhost",
-      "host.docker.internal",
-    ];
-    for (const [label, url] of [
-      ["编码模型", codingEndpointUrl],
-      ["安全评审模型", securityEndpointUrl],
-    ] as const) {
-      if (url && !isEndpointHostAllowed(url, loopbackHosts)) {
-        return {
-          ok: false,
-          reason: `${label}在 loopback_only 模式下禁止连接非回环地址: ${url}`,
-        };
-      }
-    }
-    const prefixMap = securityPolicy.model_policy?.provider_family_prefixes ?? {};
-    const cFam = resolveProviderFamilyByPrefix(codingModelId, prefixMap);
-    const sFam = resolveProviderFamilyByPrefix(securityModelId, prefixMap);
-    if (codingModelId === securityModelId || (cFam && sFam && cFam === sFam)) {
+    if (codingModelId === securityModelId || (codingFamily && securityFamily && codingFamily === securityFamily)) {
       return {
         ok: true,
         warning: `loopback_only 模式下编码与安全评审同属家族/模型（${codingModelId} / ${securityModelId}），建议条件允许时使用异构模型。`,
@@ -532,76 +644,10 @@ export function validateCompliantHeterogeneousPair(params: {
     return { ok: true };
   }
 
-  if (mode === "endpoint_and_prefix") {
-    const allowedHosts = securityPolicy.model_policy?.allowed_endpoint_hosts ?? [];
-    for (const [label, url] of [
-      ["编码模型", codingEndpointUrl],
-      ["安全评审模型", securityEndpointUrl],
-    ] as const) {
-      if (url && !isEndpointHostAllowed(url, allowedHosts)) {
-        return {
-          ok: false,
-          reason: `${label}端点域名未在 allowed_endpoint_hosts 白名单内: ${url}`,
-        };
-      }
-    }
-    const prefixMap = securityPolicy.model_policy?.provider_family_prefixes ?? {};
-    const codingFamily =
-      securityPolicy.allowed_models.find((m) => m.id === codingModelId)?.provider_family ??
-      resolveProviderFamilyByPrefix(codingModelId, prefixMap);
-    const securityFamily =
-      securityPolicy.allowed_models.find((m) => m.id === securityModelId)?.provider_family ??
-      resolveProviderFamilyByPrefix(securityModelId, prefixMap);
-
-    if (!codingFamily) {
-      return { ok: false, reason: `编码模型未匹配任何已知厂商前缀或白名单: ${codingModelId}` };
-    }
-    if (!securityFamily) {
-      return { ok: false, reason: `安全评审模型未匹配任何已知厂商前缀或白名单: ${securityModelId}` };
-    }
-    if (codingFamily === securityFamily) {
-      return {
-        ok: false,
-        reason: `异构模型校验失败：编码与安全评审同属厂商家族 ${codingFamily}`,
-      };
-    }
-    return { ok: true };
-  }
-
-  // 默认 strict_id：逐模型 ID 精确白名单校验（最严基线）
-  const codingEntry = securityPolicy.allowed_models.find((m) => m.id === codingModelId);
-  const securityEntry = securityPolicy.allowed_models.find((m) => m.id === securityModelId);
-
-  if (!codingEntry) {
-    return { ok: false, reason: `编码模型未在合规白名单内: ${codingModelId}` };
-  }
-  if (!securityEntry) {
-    return { ok: false, reason: `安全评审模型未在合规白名单内: ${securityModelId}` };
-  }
-
-  const allowedTiers = new Set(securityPolicy.data_residency.allowed_residency_tiers);
-  for (const [label, entry] of [
-    ["编码模型", codingEntry],
-    ["安全评审模型", securityEntry],
-  ] as const) {
-    if (!allowedTiers.has(entry.residency)) {
-      return { ok: false, reason: `${label}数据驻留层级未获批准: ${entry.residency}` };
-    }
-    if (securityPolicy.data_residency.enforce_no_cross_border && entry.residency === "global_zdr") {
-      return { ok: false, reason: `${label}在强制不出境模式下禁止使用 global_zdr: ${entry.id}` };
-    }
-    if (entry.residency === "global_zdr" && entry.zero_data_retention !== true) {
-      return { ok: false, reason: `${label}使用 global_zdr 时必须声明 zero_data_retention: true (${entry.id})` };
-    }
-  }
-
-  if (!securityEntry.roles.includes("security_review")) {
-    return { ok: false, reason: `模型未被授权用于安全评审角色: ${securityModelId}` };
-  }
-  if (codingEntry.provider_family === securityEntry.provider_family) {
+  if (codingFamily && securityFamily && codingFamily === securityFamily) {
     return {
       ok: false,
-      reason: `异构模型校验失败：编码与安全评审同属厂商家族 ${codingEntry.provider_family}`,
+      reason: `异构模型校验失败：编码与安全评审同属厂商家族 ${codingFamily}`,
     };
   }
   return { ok: true };

@@ -1,8 +1,8 @@
 # RedDragon 人类介入与决策回调协议（ESCALATION_PROTOCOL）
 
-> **版本**：v2.1（已锁定：**飞书自建应用**作为唯一审批渠道 · 绑定 GitHub 账号映射）
-> **对应模块**：`orchestrator/src/hitl/feishu/`、`orchestrator/src/store/`
-> **核心原则**：人类注意力是最稀缺资源——只呈递结构化证据与决策焦点；所有飞书交互回调必须**持久化、验签、幂等、绑定 `Commit SHA`**，且**严禁在卡片正文携带大段源码**。
+> **产品版本**：`v0.1.0`（支持可插拔 `HitlProvider`：默认零设施 `github-pr`，`airgapped-enterprise` 预设可选 **飞书自建应用**）
+> **对应模块**：`orchestrator/src/hitl/`（`provider.ts`、`github-pr-provider.ts`、`feishu-client.ts`、`feishu-callback.ts`）、`orchestrator/src/store/`
+> **核心原则**：人类注意力是最稀缺资源——只呈递结构化证据与决策焦点；所有交互回调必须**持久化、验签、鉴权、幂等、绑定 `Commit SHA`**，且**严禁在卡片正文携带大段源码**。
 
 ---
 
@@ -81,12 +81,14 @@
 
 ## 3. 飞书交互回调服务与状态机恢复协议
 
-原 PDF 草案仅提供了单向 Webhook 推送，无法真正响应“批准/驳回/豁免/接管”。本方案锁定使用**飞书自建应用 + 独立回调服务**（`orchestrator/src/hitl/feishu-callback.ts`）：
+在 `airgapped-enterprise` 预设下，采用**飞书自建应用 + 独立回调服务**（`orchestrator/src/hitl/feishu-callback.ts`）实现“批准/驳回/接管/关闭”双向闭环：
 
 ### 3.1 安全验签与鉴权（缺一不可）
+> **部署警告（`v0.1.0` 现状）**：`feishu-callback.ts` 当前**尚未实现** `Encrypt Key` 加密事件体解密逻辑，也**尚未实现** `DISMISS_ALERT` 动作分支（`REQUEST_REWORK` / `TAKE_OVER` / `CLOSE_PR` 已补齐角色校验）。当前部署飞书回调须启用 HTTPS + `X-Lark-Signature` 验签，且**飞书开放平台后台暂勿开启 Encrypt Key 加密模式**，避免回调解析失败。
+
 1. **飞书官方验签**：
    * 校验 `X-Lark-Request-Timestamp`、`X-Lark-Request-Nonce` 与 `X-Lark-Signature`（按 `SHA-256(timestamp + nonce + encrypt_key + body)` 计算并做常量时间比对 `timingSafeEqual`）；
-   * 若启用了事件加密，先以 `Encrypt Key` 解密后再校验并解析载荷；同时正确响应 `url_verification` 握手 challenge。
+   * 若后续开启事件加密，需先以 `Encrypt Key` 解密后再校验解析载荷；同时正确响应 `url_verification` 握手 challenge。
 2. **防重放保护**：检查时间戳偏差（≤ 5 分钟）与 `event_id`（存入持久化去重表，TTL 24 小时）。
 3. **飞书 `open_id ↔ GitHub login` 身份映射与角色校验**：
    * 从受保护配置/企业通讯录映射表将操作人的飞书 `open_id` 映射到 GitHub 用户名与角色；未绑定账号者直接返回卡片 Toast 拒绝；
@@ -100,9 +102,19 @@
 | :--- | :--- | :--- |
 | `APPROVE` | 记录 `(task_id, head_sha, approver_id)`；当唯一审批人数 ≥ `required_human_approvals` 时，`HUMAN_GATE → MERGE_QUEUE`（生产放行阶段确认则调用 `resumeRelease()` 放行生产部署） | 同步调用 GitHub Check Run / Environment 部署门禁，禁止绕过 Branch Protection |
 | `REQUEST_REWORK` | 携带人类意见写入 `feedback_context` → `HUMAN_GATE → REVIEW_FIX`（若预算已满，则先由人类重置 `review_remediate_budget` +1） | 保留人类批注原文并标记为高优先级 |
-| `DISMISS_ALERT` | 写入豁免审计表（必填理由枚举 + 说明 + 过期时间）→ 重新评估当前 `head_sha` 门禁是否放行 | `ACCEPTED_RISK` 自动创建跟踪 Issue |
+| `DISMISS_ALERT` *(后续迭代，暂未实现)* | 写入豁免审计表（必填理由枚举 + 说明 + 过期时间）→ 重新评估当前 `head_sha` 门禁是否放行；`v0.1.0` 须通过修复代码或人工接管闭环 | `ACCEPTED_RISK` 自动创建跟踪 Issue |
 | `TAKE_OVER` | 释放沙箱任务锁，状态置为 `CLOSED (taken_over)`，通知停止后续自动整改 | 保留特性分支与全部归档证据供人类接手 |
-| `CLOSE_PR` | 关闭 PR、释放路径锁、状态置为 `CLOSED` | 自动清理临时 Worktree |
+| `CLOSE_PR` | 关闭 PR、释放路径锁、状态置为 `CLOSED` | 自动清理临时克隆目录 |
+
+> **状态转移硬禁令**：`ESCALATED` 态严禁直接流向 `MERGE_QUEUE` 或 `PROD_DEPLOY`；人工只能从 `ESCALATED` 发起 `REQUEST_REWORK` / `TAKE_OVER` / `CLOSE_PR`（均须通过角色鉴权）。
+
+### 3.3 异步恢复 Worker 与 GitHub 状态强同步边界（下沉细则）
+* **当前边界（`v0.1.0`）**：`feishu-callback.ts` 在 `REQUEST_REWORK` 时仅更新 SQLite 状态为 `REVIEW_FIX`，**尚未内置常驻 Worker 自动拉起容器**；审批收齐后通过回调钩子 `onMergeApproved` / `onProdReleaseApproved` 通知外部。
+* **后续完整实现契约**：由独立 Worker 轮询/订阅 `state = REVIEW_FIX` 的任务并结合路径租约幂等拉起下一轮沙箱；合入与生产放行同步更新 GitHub Check Run / Environment 部署门禁，确保飞书卡片状态与 GitHub 保护规则一致。
+
+### 3.4 零设施 `github-pr` Provider（`public-cloud` / `local-solo` 默认）
+* 无独立回调服务器与 SQLite 依赖；支持 `mode: team` 与 `mode: solo`（方案 A 原生 Approve / 方案 B `workflow_dispatch confirm-l2`）；
+* 通过 `[sig:<filesSig>]`、`app.id === 15368`、最多 10 次 commit 查询与 `x-ratelimit-remaining >= 100` 实现跨轮次防死循环；遇 `HTTP 403` 自动降级 `GITHUB_STEP_SUMMARY`。
 
 ---
 

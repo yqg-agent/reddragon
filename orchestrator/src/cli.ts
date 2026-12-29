@@ -105,14 +105,72 @@ function cmdInit(argv: string[]): void {
   );
   writeIfAbsent(
     ".github/workflows/reddragon-gate.yml",
-    `name: RedDragon Gate\n\non:\n  pull_request:\n    types: [opened, synchronize, reopened]\n  workflow_dispatch:\n    inputs:\n      action:\n        type: choice\n        options: [confirm-l2]\n        default: confirm-l2\n      pr_number:\n        required: true\n        type: string\n      head_sha:\n        required: true\n        type: string\n      reason:\n        required: true\n        type: string\n\npermissions: {}\n\njobs:\n  gate:\n    if: github.event_name == 'pull_request'\n    uses: yqg-agent/reddragon/.github/workflows/reusable-gate.yml@main # 生产环境请替换为 40 位完整 Commit SHA\n    with:\n      preset: ${preset}\n    secrets:\n      LLM_API_KEY: \${{ secrets.REDDRAGON_LLM_API_KEY }}\n      STATE_HMAC_KEY: \${{ secrets.REDDRAGON_STATE_HMAC_KEY }}\n`
+    `name: RedDragon Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [confirm-l2]
+        default: confirm-l2
+      pr_number:
+        required: true
+        type: string
+      head_sha:
+        required: true
+        type: string
+      reason:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  gate:
+    if: github.event_name == 'pull_request'
+    uses: yqg-agent/reddragon/.github/workflows/reusable-gate.yml@main # 生产环境请替换为 40 位完整 Commit SHA
+    with:
+      preset: ${preset}
+      mode: gate
+      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:0000000000000000000000000000000000000000000000000000000000000000" # 请替换为实际发布的 64 位 sha256 摘要
+    secrets:
+      LLM_API_KEY: \${{ secrets.REDDRAGON_LLM_API_KEY }}
+      STATE_HMAC_KEY: \${{ secrets.REDDRAGON_STATE_HMAC_KEY }}
+
+  confirm-l2:
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'confirm-l2'
+    uses: yqg-agent/reddragon/.github/workflows/reusable-gate.yml@main # 生产环境请替换为 40 位完整 Commit SHA
+    with:
+      preset: ${preset}
+      mode: confirm-l2
+      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:0000000000000000000000000000000000000000000000000000000000000000" # 请替换为实际发布的 64 位 sha256 摘要
+      pr_number: \${{ inputs.pr_number }}
+      head_sha: \${{ inputs.head_sha }}
+      reason: \${{ inputs.reason }}
+`
   );
   console.log(`[init] 初始化完成（主技术栈探测为 ${detected}，预设 ${preset}）。请按需编辑 .reddragon/config.yaml 与 approvers.yaml。`);
 }
 
-function checkBin(cmd: string, args: string[] = ["--version"]): string | null {
+function checkBin(
+  cmd: string,
+  args: string[] = ["--version"],
+  options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}
+): string | null {
   try {
-    return execFileSync(cmd, args, { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim().split("\n")[0] ?? "ok";
+    return (
+      execFileSync(cmd, args, {
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: options.timeoutMs ?? 5_000,
+        env: options.env ? { ...process.env, ...options.env } : process.env,
+      })
+        .trim()
+        .split("\n")[0] ?? "ok"
+    );
   } catch {
     return null;
   }
@@ -125,7 +183,14 @@ function cmdDoctor(): void {
     { name: "git", val: checkBin("git"), required: true },
     { name: "docker", val: checkBin("docker"), required: false },
     { name: "gitleaks", val: checkBin("gitleaks", ["version"]), required: false },
-    { name: "semgrep", val: checkBin("semgrep"), required: false },
+    {
+      name: "semgrep",
+      val: checkBin("semgrep", ["--version"], {
+        timeoutMs: 10_000,
+        env: { SEMGREP_ENABLE_VERSION_CHECK: "0", SEMGREP_SEND_METRICS: "off" },
+      }),
+      required: false,
+    },
   ];
   let failed = false;
   console.log("=== RedDragon 环境自检 (doctor) ===");
@@ -168,6 +233,8 @@ async function cmdGate(argv: string[]): Promise<void> {
     headSha,
     headRef: parseFlag(argv, "--head-ref"),
     trustedAuthor: parseFlag(argv, "--trusted-author") === "true",
+    authorLogin: parseFlag(argv, "--author-login"),
+    isFork: parseFlag(argv, "--is-fork") === "true",
     gitleaksReportPath: parseFlag(argv, "--gitleaks-report"),
     semgrepReportPath: parseFlag(argv, "--semgrep-report"),
     dualReview,
