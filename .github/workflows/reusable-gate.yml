@@ -8,11 +8,6 @@ on:
         required: false
         type: string
         default: "public-cloud"
-      mode:
-        description: "运行模式：gate | confirm-l2"
-        required: false
-        type: string
-        default: "gate"
       runs_on:
         description: "Runner 标签 JSON 字符串，默认 [\"ubuntu-latest\"]"
         required: false
@@ -22,21 +17,6 @@ on:
         description: "不可变门禁镜像（必须包含 @sha256:<64位hex> 摘要，严禁可变 Tag）"
         required: true
         type: string
-      pr_number:
-        description: "confirm-l2 模式必填：目标 PR 编号"
-        required: false
-        type: string
-        default: ""
-      head_sha:
-        description: "confirm-l2 模式必填：精确绑定的 40 位 Commit SHA"
-        required: false
-        type: string
-        default: ""
-      reason:
-        description: "confirm-l2 模式必填：人工核验理由（至少 8 字）"
-        required: false
-        type: string
-        default: ""
     secrets:
       LLM_API_KEY:
         required: false
@@ -48,8 +28,9 @@ permissions: {}
 
 jobs:
   # Job A：三区物理隔离门禁（严禁执行目标仓或 PR 内的任何业务脚本）
+  # confirm-l2 已拆至独立 reusable-confirm-l2.yml，确保本 job 严格保持最小权限（actions: read）
   gate:
-    if: inputs.mode == 'gate' && github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request'
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     timeout-minutes: 15
     permissions:
@@ -181,65 +162,3 @@ jobs:
             cat "${IO_DIR}/step-summary.md" >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$EXIT_CODE"
-
-  # Job A2：mode: solo 方案 B 人工手动确认（零 issue_comment、防 TOCTOU、禁止豁免确定性红线）
-  confirm-l2:
-    if: inputs.mode == 'confirm-l2' && github.event_name == 'workflow_dispatch'
-    runs-on: ${{ fromJSON(inputs.runs_on) }}
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      checks: write
-      pull-requests: read
-      actions: write
-    steps:
-      - name: 1. 强校验门禁镜像摘要
-        env:
-          GATE_IMAGE: ${{ inputs.gate_image }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$GATE_IMAGE" =~ ^.+@sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::gate_image 必须锁定 @sha256:<64位hex> 不可变摘要。"
-            exit 1
-          fi
-
-      - name: 2. 检出受保护主干审批配置
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: refs/heads/${{ github.ref_name }}
-          path: .reddragon-policy
-          persist-credentials: false
-          submodules: false
-          lfs: false
-
-      - name: 3. 核验 5 条硬规则并写入不可变 reddragon/l2-approval 凭证
-        env:
-          GATE_IMAGE: ${{ inputs.gate_image }}
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_ACTOR: ${{ github.actor }}
-          PR_NUMBER: ${{ inputs.pr_number }}
-          HEAD_SHA: ${{ inputs.head_sha }}
-          REASON: ${{ inputs.reason }}
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            --user "$(id -u):$(id -g)" \
-            --read-only \
-            --tmpfs /tmp:rw,noexec,nosuid,size=128m \
-            -e HOME=/tmp \
-            -e SEMGREP_SEND_METRICS=off \
-            -e SEMGREP_ENABLE_VERSION_CHECK=0 \
-            --cap-drop=ALL \
-            --security-opt=no-new-privileges \
-            -v "${GITHUB_WORKSPACE}/.reddragon-policy:/work/policy:ro" \
-            -e GH_TOKEN="$GH_TOKEN" \
-            -e GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
-            -e GITHUB_ACTOR="$GITHUB_ACTOR" \
-            --entrypoint node \
-            "$GATE_IMAGE" /opt/reddragon/dist/cli.js confirm-l2 \
-              --trusted-repo-dir /work/policy \
-              --trusted-ref HEAD \
-              --pr-number "$PR_NUMBER" \
-              --head-sha "$HEAD_SHA" \
-              --reason "$REASON"

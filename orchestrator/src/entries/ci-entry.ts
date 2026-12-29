@@ -183,6 +183,8 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
     forbiddenPaths: [],
     policy,
     allowProtectedPathsForMaintainer: allowProtectedForMaintainer,
+    // PR 门禁使用三点 Diff，允许分支/外部 Fork 落后于上游 main（仅校验存在合法 merge-base）
+    requireBaseIsAncestor: false,
   });
 
   const riskLevel = evaluateRiskLevel(

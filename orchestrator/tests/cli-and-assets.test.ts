@@ -76,29 +76,58 @@ describe("CLI 版本守卫、资产定位器与 init 模板生成", () => {
     const wf = readFileSync(join(repo, ".github/workflows/reddragon-gate.yml"), "utf-8");
     assert.ok(wf.includes("reusable-gate.yml"));
 
-    // 静态交叉测试：解析真实 reusable-gate.yml 的 required inputs，防止 cmdInit 模板漂移
-    const reusableRaw = readFileSync(resolveAssetPath(".github/workflows/reusable-gate.yml"), "utf-8");
-    const reusableDoc = YAML.parse(reusableRaw) as {
-      on?: { workflow_call?: { inputs?: Record<string, { required?: boolean }> } };
-    };
-    const requiredInputs = Object.entries(reusableDoc.on?.workflow_call?.inputs ?? {})
-      .filter(([, meta]) => meta?.required === true)
-      .map(([name]) => name);
+    // 静态交叉测试：分别解析 reusable-gate.yml 与 reusable-confirm-l2.yml 的 required inputs 与 permissions
+    // 防止 cmdInit 模板漂移，同时确保 PR gate job 严格保持最小权限（actions: read）
     const generatedDoc = YAML.parse(wf) as {
-      jobs?: Record<string, { with?: Record<string, unknown> }>;
+      jobs?: Record<
+        string,
+        {
+          uses?: string;
+          with?: Record<string, unknown>;
+          permissions?: Record<string, string>;
+        }
+      >;
     };
-    assert.ok(generatedDoc.jobs?.gate, "生成的工作流必须包含 gate job");
-    assert.ok(generatedDoc.jobs?.["confirm-l2"], "生成的工作流必须包含 confirm-l2 job");
-    for (const req of requiredInputs) {
-      assert.ok(
-        generatedDoc.jobs.gate.with && req in generatedDoc.jobs.gate.with,
-        `gate job 缺少 reusable-gate.yml 必填 input: ${req}`
-      );
-      assert.ok(
-        generatedDoc.jobs["confirm-l2"].with && req in generatedDoc.jobs["confirm-l2"].with,
-        `confirm-l2 job 缺少 reusable-gate.yml 必填 input: ${req}`
-      );
+    const pairs = [
+      { jobName: "gate", file: ".github/workflows/reusable-gate.yml" },
+      { jobName: "confirm-l2", file: ".github/workflows/reusable-confirm-l2.yml" },
+    ] as const;
+    const permRank: Record<string, number> = { none: 0, read: 1, write: 2 };
+    for (const { jobName, file } of pairs) {
+      const targetRaw = readFileSync(resolveAssetPath(file), "utf-8");
+      const targetDoc = YAML.parse(targetRaw) as {
+        on?: { workflow_call?: { inputs?: Record<string, { required?: boolean }> } };
+        jobs?: Record<string, { permissions?: Record<string, string> }>;
+      };
+      const job = generatedDoc.jobs?.[jobName];
+      assert.ok(job, `生成的工作流必须包含 ${jobName} job`);
+      assert.ok(String(job.uses ?? "").includes(file), `${jobName} job 应引用 ${file}`);
+
+      const requiredInputs = Object.entries(targetDoc.on?.workflow_call?.inputs ?? {})
+        .filter(([, meta]) => meta?.required === true)
+        .map(([name]) => name);
+      for (const req of requiredInputs) {
+        assert.ok(
+          job.with && req in job.with,
+          `${jobName} job 缺少 ${file} 必填 input: ${req}`
+        );
+      }
+      // 每个 caller job 必须持有被调用 reusable workflow 所有 nested jobs 的权限并集
+      const granted = job.permissions ?? {};
+      for (const [nestedName, nestedJob] of Object.entries(targetDoc.jobs ?? {})) {
+        for (const [scope, level] of Object.entries(nestedJob.permissions ?? {})) {
+          assert.ok(
+            (permRank[granted[scope] ?? "none"] ?? 0) >= (permRank[level] ?? 0),
+            `${jobName} job 缺少 ${file}(${nestedName}) 所需权限 ${scope}: 需要 ${level}，实际 ${granted[scope] ?? "none"}`
+          );
+        }
+      }
     }
-    assert.match(String(generatedDoc.jobs.gate.with?.gate_image), /@sha256:[0-9a-f]{64}$/);
+    assert.equal(
+      generatedDoc.jobs?.gate?.permissions?.actions,
+      "read",
+      "PR gate job 必须保持 actions: read 最小权限，禁止携带 actions: write"
+    );
+    assert.match(String(generatedDoc.jobs?.gate?.with?.gate_image), /@sha256:[0-9a-f]{64}$/);
   });
 });

@@ -1,0 +1,93 @@
+name: RedDragon Reusable Confirm L2
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: "Runner 标签 JSON 字符串，默认 [\"ubuntu-latest\"]"
+        required: false
+        type: string
+        default: '["ubuntu-latest"]'
+      gate_image:
+        description: "不可变门禁镜像（必须包含 @sha256:<64位hex> 摘要，严禁可变 Tag）"
+        required: true
+        type: string
+      pr_number:
+        description: "目标 PR 编号"
+        required: true
+        type: string
+      head_sha:
+        description: "精确绑定的 40 位 Commit SHA"
+        required: true
+        type: string
+      reason:
+        description: "人工核验理由（至少 8 字）"
+        required: true
+        type: string
+
+# 顶层零权限，所有权限严格下沉至 Job 级最小集
+# 独立拆分自 reusable-gate.yml，避免 GitHub Actions workflow_call 静态校验要求 PR gate 也持有 actions: write
+permissions: {}
+
+jobs:
+  # mode: solo 方案 B 人工手动确认（零 issue_comment、防 TOCTOU、禁止豁免确定性红线）
+  confirm-l2:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: read
+      actions: write
+    steps:
+      - name: 1. 强校验门禁镜像摘要
+        env:
+          GATE_IMAGE: ${{ inputs.gate_image }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$GATE_IMAGE" =~ ^.+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::gate_image 必须锁定 @sha256:<64位hex> 不可变摘要。"
+            exit 1
+          fi
+
+      - name: 2. 检出受保护主干审批配置
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/${{ github.ref_name }}
+          path: .reddragon-policy
+          persist-credentials: false
+          submodules: false
+          lfs: false
+
+      - name: 3. 核验硬规则并写入不可变 reddragon/l2-approval 凭证
+        env:
+          GATE_IMAGE: ${{ inputs.gate_image }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=128m \
+            -e HOME=/tmp \
+            -e SEMGREP_SEND_METRICS=off \
+            -e SEMGREP_ENABLE_VERSION_CHECK=0 \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            -v "${GITHUB_WORKSPACE}/.reddragon-policy:/work/policy:ro" \
+            -e GH_TOKEN="$GH_TOKEN" \
+            -e GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            -e GITHUB_ACTOR="$GITHUB_ACTOR" \
+            --entrypoint node \
+            "$GATE_IMAGE" /opt/reddragon/dist/cli.js confirm-l2 \
+              --trusted-repo-dir /work/policy \
+              --trusted-ref HEAD \
+              --pr-number "$PR_NUMBER" \
+              --head-sha "$HEAD_SHA" \
+              --reason "$REASON"
