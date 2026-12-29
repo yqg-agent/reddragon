@@ -21,3 +21,5 @@
 - 编排器类型检查：`cd orchestrator && npm run build`
 - 编排器单元测试：`cd orchestrator && npm test`
 - 指令文档静态检查：`node harness/prompt-audit/lint-agents.mjs AGENTS.md REVIEW.md`
+
+<!-- smoke-test: agent protected path -->
