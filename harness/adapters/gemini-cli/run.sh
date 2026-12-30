@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gemini CLI adapter (reuses _common.sh; ensure endpoint points to a compliant/approved gateway).
+# Gemini CLI adapter (experimental: lacks gateway env mapping and native turn/budget flag passthrough).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../_common.sh

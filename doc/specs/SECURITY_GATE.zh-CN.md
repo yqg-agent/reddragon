@@ -14,7 +14,7 @@
 
 1. **密钥防泄漏（Secret Scanning）**：Gitleaks / TruffleHog，覆盖工作区 Diff 与提交历史，宿主机与 CI 双重执行。
 2. **静态应用安全测试（SAST）**：Semgrep / CodeQL，覆盖注入、XSS、SSRF、不安全反序列化、命令拼接、硬编码凭证等。
-3. **软件成分与许可证合规（SCA & License）**：OSV-Scanner / Trivy / 依赖审计，识别高危 CVE 与禁用开源许可证（如未审批的 GPL/AGPL 传染风险），并生成 SBOM。
+3. **软件成分与许可证合规（SCA & License）** *(v0.2.0 预留，当前尚未接 CI 阻断)*：OSV-Scanner / Trivy / 依赖审计，识别高危 CVE 与禁用开源许可证（如未审批的 GPL/AGPL 传染风险），并生成 SBOM。
 4. **AI 安全语义评审（异构模型）**：仅对 L1/L2 必跑，使用与实际编码模型**不同厂商家族**的模型，重点审查工具难以识别的业务逻辑漏洞：
    * 越权访问（IDOR / 垂直越权 / 漏校验租户隔离）
    * 鉴权绕过与弱会话/令牌校验
@@ -97,7 +97,7 @@
    * 编码执行 LLM 调用：通过内部 **LLM 网关** 中转，网关给容器签发带 TTL 与单任务金额上限的短时令牌，并记录真实模型与厂商家族。
 2. **日志脱敏**：编排器在归档 `artifacts/`、向 LLM 回灌 `feedback.log`、发送飞书卡片前，统一过脱敏过滤器（正则遮蔽 `Bearer *`、`sk-*`、`ghp_*`、Webhook URL、私钥块）。
 3. **两层合规模型与 `model_policy.mode`**：
-   * **执行沙箱侧**：容器出网代理按 `DENY ALL` 封堵直连外部模型与遥测域名，并注入禁遥测环境变量；
+   * **执行沙箱侧**：容器出网代理按 `DENY ALL` 封堵直连外部模型与遥测域名，并注入禁遥测环境变量；在无 TLS 解密（SSL-Bump）前提下，Squid 的 `GET/HEAD` 限制仅约束明文 HTTP，防 HTTPS `CONNECT 443` 隧道内 `POST` 外泄依赖零凭据沙箱 + 内网只读镜像源或 `--network=none`。
    * **出网策略层**：按 Preset 选择 `strict_id`（`airgapped-enterprise`，逐模型白名单 + `enforce_no_cross_border: true`）、`endpoint_and_prefix`（`public-cloud`，锁定 `allowed_endpoint_hosts` 并允许显式 `zero_data_retention: true` 的 `global_zdr`）或 `loopback_only`（`local-solo`，仅本机回环）。
    * **受控模型网关职责**：有状态模式下未登记或未确认 ZDR 的请求由网关与客户端双重拦截；单任务令牌绑定 TTL、白名单与金额上限。
    * **通知卡片脱敏约束**：仅向飞书/PR 评论发送变更摘要、风险等级、计数与内网证据链接，**严禁在卡片正文粘贴大段私有源码、凭证或完整堆栈**。

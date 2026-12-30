@@ -148,12 +148,12 @@
 
 统一入口：`/opt/reddragon/adapters/<adapter>/run.sh`
 
-| 适配器 | 关键非交互参数要求 | 预算与权限控制 |
-| :--- | :--- | :--- |
-| `claude-code` | `claude -p --output-format json --max-turns <N> --max-budget-usd <USD>` | 一次性强隔离容器推荐 `--permission-mode bypassPermissions`（或 `--permission-mode dontAsk --allowedTools ...`）；若使用 `--permission-mode auto`，必须在适配器内解析连续阻断退出原因并映射为 `20` 而非 `40` |
-| `codex` | `codex exec --json` | `--full-auto`（外部由容器网络与只读策略挂载兜底）；超出 turn/费用上限映射到退出码 `30` |
-| `opencode` | 无头 CLI 非交互模式 | 由适配器解析 JSON 事件流提取退出原因与 token 统计 |
-| `gemini-cli` | 非交互无头模式 | 同上；统一映射退出码 `0/10/20/30/40` |
+| 适配器 | 状态 | 关键非交互参数要求 | 预算与权限控制 |
+| :--- | :---: | :--- | :--- |
+| `claude-code` | 主力 | `claude -p --output-format json --max-turns <N> --max-budget-usd <USD>` | 一次性强隔离容器推荐 `--permission-mode bypassPermissions`（或 `--permission-mode dontAsk --allowedTools ...`）；若使用 `--permission-mode auto`，必须在适配器内解析连续阻断退出原因并映射为 `20` 而非 `40` |
+| `codex` | 实验态 | `codex exec --json` | `--full-auto`（外部由容器网络与只读策略挂载兜底）；当前暂缺网关协议变量映射与原生轮次/费用参数透传 |
+| `opencode` | 实验态 | 无头 CLI 非交互模式 | 由适配器解析 JSON 事件流；当前暂缺网关协议变量映射与原生轮次/费用参数透传 |
+| `gemini-cli` | 实验态 | 非交互无头模式 | 同上；当前暂缺网关协议变量映射与原生轮次/费用参数透传 |
 
 > **预算参数说明**：并非所有 CLI（如部分 Codex/OpenCode/Gemini 版本）都原生支持 `--max-budget-usd`，适配器支持时透传尽力而为，**费用硬上限统一由受控模型网关真实账本 + 宿主机轮次间熔断兜底**。
 

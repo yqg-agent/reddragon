@@ -46,6 +46,21 @@ jobs:
             pr-workspace/AGENTS.md \
             pr-workspace/REVIEW.md
 
+      - name: Validate PR skill scripts and optional SKILL.md docs
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          sh_files=(pr-workspace/skills/**/*.sh)
+          for f in "${sh_files[@]}"; do
+            echo "[prompt-audit] bash -n $f"
+            bash -n "$f"
+          done
+          skill_docs=(pr-workspace/skills/**/SKILL.md)
+          if (( ${#skill_docs[@]} > 0 )); then
+            node .reddragon-trusted/harness/prompt-audit/lint-agents.mjs "${skill_docs[@]}"
+          fi
+
   # Scheduled/manual static budget audit with read-only permissions.
   semantic-audit-schedule:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -61,3 +76,18 @@ jobs:
 
       - name: Run bilingual static budget audit
         run: node harness/prompt-audit/lint-agents.mjs AGENTS.md REVIEW.md
+
+      - name: Validate skill scripts and optional SKILL.md docs
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          sh_files=(skills/**/*.sh)
+          for f in "${sh_files[@]}"; do
+            echo "[prompt-audit] bash -n $f"
+            bash -n "$f"
+          done
+          skill_docs=(skills/**/SKILL.md)
+          if (( ${#skill_docs[@]} > 0 )); then
+            node harness/prompt-audit/lint-agents.mjs "${skill_docs[@]}"
+          fi

@@ -14,7 +14,7 @@ Security review applies **4 layers of defense in depth**. **No deterministic hig
 
 1. **Secret Scanning**: Gitleaks / TruffleHog covering workspace diffs and commit history, executed on both the host and CI.
 2. **Static Application Security Testing (SAST)**: Semgrep / CodeQL covering injection, XSS, SSRF, unsafe deserialization, command concatenation, hardcoded credentials, etc.
-3. **Software Composition Analysis & License Compliance (SCA & License)**: OSV-Scanner / Trivy / dependency auditing to identify high-severity CVEs and prohibited open-source licenses (such as unapproved GPL/AGPL copyleft risks), plus SBOM generation.
+3. **Software Composition Analysis & License Compliance (SCA & License)** *(v0.2.0 reserved — not yet wired in CI)*: OSV-Scanner / Trivy / dependency auditing to identify high-severity CVEs and prohibited open-source licenses (such as unapproved GPL/AGPL copyleft risks), plus SBOM generation.
 4. **AI Security Semantic Review (Heterogeneous Model)**: Mandatory for L1/L2 only, using a model from a **different provider family** than the actual coding model, focusing on business-logic flaws that static tools struggle to catch:
    * Broken access control (IDOR / vertical privilege escalation / missing tenant-isolation checks)
    * Authentication bypass and weak session/token validation
@@ -97,7 +97,7 @@ All external text (issue titles/bodies, PR descriptions, review comments, code c
    * Coding-agent LLM calls route through the internal **LLM gateway**, which issues short-lived container tokens bound to TTL and a per-task cost cap while recording the real model and provider family.
 2. **Log Redaction**: Before archiving `artifacts/`, feeding `feedback.log` back to an LLM, or sending Feishu/Lark cards, the orchestrator runs a redaction filter (regex masking `Bearer *`, `sk-*`, `ghp_*`, webhook URLs, and private key blocks).
 3. **Two-Layer Compliance Model & `model_policy.mode`**:
-   * **Execution Sandbox Layer**: The container egress proxy blocks direct connections to external models and telemetry domains via `DENY ALL`, and injects telemetry-disabling environment variables.
+   * **Execution Sandbox Layer**: The container egress proxy blocks direct connections to external models and telemetry domains via `DENY ALL`, and injects telemetry-disabling environment variables. Without TLS interception (SSL-Bump), Squid enforces `GET/HEAD` only on plain HTTP; defense against HTTPS `POST` exfiltration over `CONNECT 443` relies on zero-credential sandboxing plus vetted read-only internal mirrors or `--network=none`.
    * **Egress Policy Layer**: Selected by preset—`strict_id` (`airgapped-enterprise`, exact model allowlist + `enforce_no_cross_border: true`), `endpoint_and_prefix` (`public-cloud`, locked `allowed_endpoint_hosts` and permitting `global_zdr` only with explicit `zero_data_retention: true`), or `loopback_only` (`local-solo`, loopback only).
    * **Controlled Model Gateway Responsibility**: In stateful mode, unregistered requests or requests without confirmed ZDR are double-blocked by both gateway and client; single-task tokens bind TTL, allowlist, and cost cap.
    * **Notification Card Redaction Constraint**: Post only change summaries, risk levels, counts, and internal evidence links to Feishu/Lark or PR comments; **never paste large blocks of private source code, credentials, or full stack traces into notification card bodies**.

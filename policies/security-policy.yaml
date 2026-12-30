@@ -76,6 +76,7 @@ scanner_mapping:
       L1: "Nit"
       L2: "Important"
     LOW: "Nit"
+  # Reserved for v0.2.0: CI enforcement for osv_scanner and license checks is not wired yet (see doc/specs/SECURITY_GATE.md).
   osv_scanner:
     min_blocking_cvss: 7.0
   license:
