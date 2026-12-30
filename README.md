@@ -64,9 +64,9 @@ cd orchestrator && npx tsx src/entries/dispatch.ts --repo-dir "$(cd .. && pwd)" 
 ## `v0.1.0` Release & Adoption Checklist
 
 * [x] Enabled Branch Protection on `main` via owner `@yqg-agent` (1 PR approval + stale review dismissal + CODEOWNERS + required `pr-gate` check + no force-push/delete)
-* [x] Published `Dockerfile.gate` to `ghcr.io/yqg-agent/reddragon-gate` (Public, multi-arch `linux/amd64, linux/arm64` `0.1.0-rc.3`, SLSA attested) and pinned immutable digest `@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b`
+* [x] Published `Dockerfile.gate` to `ghcr.io/yqg-agent/reddragon-gate` (Public, multi-arch `linux/amd64, linux/arm64` `v0.1.0`, SLSA attested) and pinned immutable digest `@sha256:a506e6de6c4bb7f5947a10c99b2dd0c929b3a6352951ab418d6a512af15da7e1`
 * [x] Verified 4 end-to-end scenarios on clean test repos (`Yqghlx/reddragon-e2e-smoke` + fork `yqg-agent/reddragon-e2e-smoke`): same-repo PR / stale external fork PR / read-only token 403 fallback / standalone `reusable-confirm-l2.yml`
-* [ ] Publish `v0.1.0` via GitHub Releases (`release-github.yml` tarball + `SHA256SUMS` + SLSA attestation) and `release-gate-image.yml` (npmjs.com publishing deferred to manual opt-in via `release-npm.yml`)
+* [x] Published `v0.1.0` via [GitHub Releases](https://github.com/yqg-agent/reddragon/releases/tag/v0.1.0) (`release-github.yml` tarball + `SHA256SUMS` + SLSA attestation) and `release-gate-image.yml` (npmjs.com publishing deferred to manual opt-in via `release-npm.yml`)
 * [ ] Record a 60-second block → self-heal → heterogeneous review → approval loop GIF in a standalone public demo repo and embed it here
 
 ## License & Security

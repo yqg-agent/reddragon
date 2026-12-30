@@ -175,7 +175,7 @@ jobs:
     uses: yqg-agent/reddragon/.github/workflows/reusable-gate.yml@main # Pin to a 40-char commit SHA in production
     with:
       preset: ${preset}
-      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b" # 0.1.0-rc.3 (linux/amd64, linux/arm64)
+      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:a506e6de6c4bb7f5947a10c99b2dd0c929b3a6352951ab418d6a512af15da7e1" # v0.1.0 (linux/amd64, linux/arm64)
     secrets:
       LLM_API_KEY: \${{ secrets.REDDRAGON_LLM_API_KEY }}
       STATE_HMAC_KEY: \${{ secrets.REDDRAGON_STATE_HMAC_KEY }}
@@ -189,7 +189,7 @@ jobs:
       pull-requests: read
     uses: yqg-agent/reddragon/.github/workflows/reusable-confirm-l2.yml@main # Pin to a 40-char commit SHA in production
     with:
-      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b" # 0.1.0-rc.3 (linux/amd64, linux/arm64)
+      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:a506e6de6c4bb7f5947a10c99b2dd0c929b3a6352951ab418d6a512af15da7e1" # v0.1.0 (linux/amd64, linux/arm64)
       pr_number: \${{ inputs.pr_number }}
       head_sha: \${{ inputs.head_sha }}
       reason: \${{ inputs.reason }}

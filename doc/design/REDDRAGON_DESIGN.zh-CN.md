@@ -318,7 +318,7 @@ reddragon/
 
 ### 8.2 外部发版收尾与业务仓渐进启用路线
 
-1. **发版收尾**：`main` Branch Protection、`ghcr.io/yqg-agent/reddragon-gate@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b`（`0.1.0-rc.3`，`linux/amd64, linux/arm64`，已附 SLSA Provenance，Public）及干净测试仓（`Yqghlx/reddragon-e2e-smoke`）4 场景端到端联调（同仓 / 滞后 Fork / 403 只读降级 / 独立 `reusable-confirm-l2.yml`）已在 `0.1.0-rc.3` 上全部通过；剩余待完成：打 `v0.1.0` Tag 发布 GitHub Release 压缩包与多架构门禁镜像（npmjs.com 发包延后至按需手动触发 `release-npm.yml`）。
+1. **发版收尾**：`main` Branch Protection、`ghcr.io/yqg-agent/reddragon-gate@sha256:a506e6de6c4bb7f5947a10c99b2dd0c929b3a6352951ab418d6a512af15da7e1`（`v0.1.0`，`linux/amd64, linux/arm64`，已附 SLSA Provenance，Public）、干净测试仓（`Yqghlx/reddragon-e2e-smoke`）4 场景端到端联调与 [`v0.1.0` GitHub Release](https://github.com/yqg-agent/reddragon/releases/tag/v0.1.0)（CLI `.tgz` + `SHA256SUMS` + SLSA 证明）已全部完成；npmjs.com 发包保留为按需手动触发 `release-npm.yml`。
 2. **业务仓第 1–2 周（`observe` 观察期）**：运行 `init --preset <preset>` 与 `doctor`；软门禁默认 `observe` 记录真实命中与误报。**注意：执行红队拦截验收时须显式切换 `anti_tamper` 等至 `enforce`。**
 3. **业务仓受控启用期**：按误报率达标情况将 `anti_tamper` / `reliability_checklist` / `ai_bug_review` 切至 `enforce`，保持 L0 需人工审核与 `staging_auto_prod_manual`。
 4. **评估 L0 自动合入期**：仅在有完整回滚与监控记录、且 Eval 盲测集扩充至 ≥ 30 样本达标后，对可信作者 L0 启用 `l0_auto_merge: enforce`。
