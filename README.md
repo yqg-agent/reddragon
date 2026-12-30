@@ -12,10 +12,10 @@ The default `public-cloud` preset requires no Squid proxy, public callback serve
 
 ```bash
 # 1. Initialize any target repository (auto-detects toolchain and generates .reddragon/, policies/, and a ~20-line gate workflow)
-npx @yqg-agent/reddragon init --preset public-cloud
+npx https://github.com/yqg-agent/reddragon/releases/download/v0.1.0/yqg-agent-reddragon-0.1.0.tgz init --preset public-cloud
 
 # 2. Check environment health (Git / Node / Docker / Gitleaks / Semgrep / offline baseline rule integrity)
-npx @yqg-agent/reddragon doctor
+npx https://github.com/yqg-agent/reddragon/releases/download/v0.1.0/yqg-agent-reddragon-0.1.0.tgz doctor
 ```
 
 * Target repository workflows only invoke the controlled `.github/workflows/reusable-gate.yml` (3-zone physical isolation: immutable gate image mounting trusted main-branch policy and untrusted PR data as `:ro`; never execute target-repo build or test scripts inside a job holding `LLM_API_KEY`).
@@ -66,7 +66,7 @@ cd orchestrator && npx tsx src/entries/dispatch.ts --repo-dir "$(cd .. && pwd)" 
 * [x] Enabled Branch Protection on `main` via owner `@yqg-agent` (1 PR approval + stale review dismissal + CODEOWNERS + required `pr-gate` check + no force-push/delete)
 * [x] Published `Dockerfile.gate` to `ghcr.io/yqg-agent/reddragon-gate` (Public, multi-arch `linux/amd64, linux/arm64` `0.1.0-rc.3`, SLSA attested) and pinned immutable digest `@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b`
 * [x] Verified 4 end-to-end scenarios on clean test repos (`Yqghlx/reddragon-e2e-smoke` + fork `yqg-agent/reddragon-e2e-smoke`): same-repo PR / stale external fork PR / read-only token 403 fallback / standalone `reusable-confirm-l2.yml`
-* [ ] Publish `@yqg-agent/reddragon@0.1.0` (recommended: publish `0.1.0-rc.1` first and verify same-repo / Fork / Dependabot / Solo scenarios)
+* [ ] Publish `v0.1.0` via GitHub Releases (`release-github.yml` tarball + `SHA256SUMS` + SLSA attestation) and `release-gate-image.yml` (npmjs.com publishing deferred to manual opt-in via `release-npm.yml`)
 * [ ] Record a 60-second block → self-heal → heterogeneous review → approval loop GIF in a standalone public demo repo and embed it here
 
 ## License & Security

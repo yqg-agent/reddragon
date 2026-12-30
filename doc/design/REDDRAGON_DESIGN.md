@@ -298,7 +298,7 @@ reddragon/
 
 ### 7.2 Open-Source Distribution & Zero Native-Dependency Constraint
 
-* **CLI distribution**: `npx @yqg-agent/reddragon` (`init | doctor | gate | confirm-l2 | dispatch`).
+* **CLI distribution**: GitHub Release tarball (`npx https://github.com/yqg-agent/reddragon/releases/download/v0.1.0/yqg-agent-reddragon-0.1.0.tgz init|doctor|gate|confirm-l2|dispatch`; optional npmjs.com publishing kept manual via `release-npm.yml`).
 * **Immutable gate image**: Built from `Dockerfile.gate` and mandatorily referenced via `@sha256:<digest>`.
 * **Deterministic asset resolution**: `orchestrator/src/assets.ts` locates bundled assets via a three-tier priority order and **must never depend on `process.cwd()`**.
 * **Zero native dependencies**: Sticks to Node's built-in `node:test` and lazy-loaded `node:sqlite` (stateless commands require Node `>= 20.11.0`; persistent commands require `>= 22.5.0`); introducing native or heavy dependencies such as `vitest` or `better-sqlite3` is **forbidden**.
@@ -318,7 +318,7 @@ reddragon/
 
 ### 8.2 Release Wrap-Up & Progressive Repository Rollout
 
-1. **Release wrap-up**: `main` Branch Protection, `ghcr.io/yqg-agent/reddragon-gate@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b` (`0.1.0-rc.3`, `linux/amd64, linux/arm64`, SLSA attested, Public), and prior `0.1.0-rc.2` 4-scenario clean-repo E2E validation (same-repo / stale fork / 403 read-only degradation / standalone `reusable-confirm-l2.yml`) have passed. Remaining tasks: re-run 4-scenario smoke check against `0.1.0-rc.3`, configure `NPM_TOKEN`, publish `@yqg-agent/reddragon@0.1.0` via `release-npm.yml`, and create the `v0.1.0` tag.
+1. **Release wrap-up**: `main` Branch Protection, `ghcr.io/yqg-agent/reddragon-gate@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b` (`0.1.0-rc.3`, `linux/amd64, linux/arm64`, SLSA attested, Public), and 4-scenario clean-repo E2E validation (`Yqghlx/reddragon-e2e-smoke`: same-repo / stale fork / 403 read-only degradation / standalone `reusable-confirm-l2.yml`) have all passed on `0.1.0-rc.3`. Remaining task: tag `v0.1.0` to publish the GitHub Release tarball + multi-arch gate image (npmjs.com publishing deferred to optional manual `release-npm.yml`).
 2. **Weeks 1–2 (`observe` period)**: Run `init --preset <preset>` and `doctor`; soft gates default to `observe` to log real hits and false positives. **Note: red-team blocking acceptance tests must explicitly switch `anti_tamper` and related gates to `enforce`.**
 3. **Controlled enforcement phase**: Once false-positive rates meet target, promote `anti_tamper` / `reliability_checklist` / `ai_bug_review` to `enforce`, while keeping human review for L0 and `staging_auto_prod_manual`.
 4. **L0 auto-merge evaluation phase**: Enable `l0_auto_merge: enforce` for trusted-author L0 changes only after complete rollback/monitoring history exists and the Eval holdout set has expanded to ≥ 30 qualifying samples.

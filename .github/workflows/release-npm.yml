@@ -1,9 +1,7 @@
 name: Release RedDragon npm Package
 
 on:
-  push:
-    tags:
-      - "v*"
+  # Opt-in manual publish only; v0.1.0 ships via GitHub Releases (.github/workflows/release-github.yml).
   workflow_dispatch:
     inputs:
       dry_run:
