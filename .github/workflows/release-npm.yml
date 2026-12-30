@@ -1,0 +1,76 @@
+name: Release RedDragon npm Package
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run build, tests, audit, and npm pack --dry-run without publishing"
+        required: false
+        type: boolean
+        default: true
+
+# Zero top-level permissions; grant least privilege on the release job only.
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: orchestrator
+    steps:
+      - name: 1. Check out protected source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: 2. Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: 3. Verify git tag matches orchestrator/package.json version
+        if: github.event_name == 'push'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          PKG_VER=$(node -p "require('./package.json').version")
+          EXPECTED="v${PKG_VER}"
+          if [[ "$REF_NAME" != "$EXPECTED" ]]; then
+            echo "::error::Tag '${REF_NAME}' does not match orchestrator/package.json version '${EXPECTED}'."
+            exit 1
+          fi
+          echo "Tag matches package version: ${EXPECTED}"
+
+      - name: 4. Install dependencies, build package, test, and audit
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run build:pkg
+          npm test
+          npm audit --audit-level=moderate
+
+      - name: 5. Dry-run package check
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        run: npm pack --dry-run
+
+      - name: 6. Publish to npm with provenance
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            echo "::error::Missing NPM_TOKEN secret; refusing to publish."
+            exit 1
+          fi
+          npm publish --provenance --access public

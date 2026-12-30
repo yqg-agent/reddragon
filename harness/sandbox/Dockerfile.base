@@ -1,11 +1,12 @@
 # RedDragon zero-credential base sandbox image
 # In production, pin base image and agent CLI versions to scanned/approved versions or sha256 digests.
-ARG NODE_BASE_IMAGE=node:22-slim
+# Pinned to verified multi-arch node:22-slim manifest list digest (2026-12-19) and explicit CLI version.
+ARG NODE_BASE_IMAGE=node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 FROM ${NODE_BASE_IMAGE}
 
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 ARG INSTALL_CLAUDE_CODE=true
-ARG CLAUDE_CODE_VERSION=latest
+ARG CLAUDE_CODE_VERSION=2.1.358
 
 # Disable common CLI telemetry and non-essential outbound traffic.
 ENV DO_NOT_TRACK=1 \
