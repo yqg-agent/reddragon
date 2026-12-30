@@ -1,23 +1,27 @@
-# RedDragon 评审器 Eval 基准集
+# RedDragon Reviewer Eval Benchmark Suite
 
-本目录存放用于评估双轨评审质量的历史事故/Revert 案例与对照组案例（规范见 `doc/specs/METRICS_GUARDRAILS.md` §3）：
+This directory holds historical incident/revert cases and clean control cases for evaluating dual-track review quality (see `doc/specs/METRICS_GUARDRAILS.md` §3):
 
-- `tuning/`：调优集。允许在调整 `REVIEW.md`、投票提示词或可靠性规则时分析漏检原因。
-- `holdout/`：固定盲测集。严禁针对性拟合提示词，每次改规则或换模型后必须重跑并确保得分不退步、误报率不恶化。
-- `pending/`：回滚或线上事故后自动生成的候选案例草案，经熟悉对应模块的工程师补齐一句话标准答案后再移入 `tuning/` 或 `holdout/`。
+- `tuning/`: Tuning set. Allowed when diagnosing misses while adjusting `REVIEW.md`, voter prompts, or reliability rules.
+- `holdout/`: Fixed blind holdout set. Do not tune prompts directly against these cases; rerun after rule or model changes to confirm recall does not regress and false-positive rate does not worsen.
+- `pending/`: Candidate drafts generated automatically after rollbacks or incidents, awaiting a one-sentence expected root cause before moving into `tuning/` or `holdout/`.
 
-## 单个案例 JSON Schema
+## Bilingual Keyword Convention
+
+Because `matchesExpectedBug` performs case-insensitive OR substring matching and RedDragon supports both English (default) and Simplified Chinese (`REDDRAGON_LANG=zh-CN`) outputs, `expected_bug_summary` is maintained in English while `expected_keywords` keeps a tight **bilingual union** of specific English and Chinese phrases. Avoid overly broad single tokens (like bare `"sql"` or `"exec"`) that could match unrelated findings in the same file.
+
+## Case JSON Schema
 
 ```json
 {
   "id": "eval-001",
   "kind": "positive",
-  "expected_bug_summary": "未校验空值导致重试循环直接崩溃",
+  "expected_bug_summary": "Missing null check crashes retry loop",
   "expected_file": "orchestrator/src/state-machine.ts",
-  "expected_keywords": ["null", "undefined", "崩溃"],
+  "expected_keywords": ["null check", "undefined", "crash", "空值", "崩溃"],
   "source_pr": "PR#42"
 }
 ```
 
-- `kind: "positive"`：真实线上事故或 Revert PR（必须命中根因才计召回）。
-- `kind: "negative"`：规模相近、长期线上稳定运行的干净 PR（用于统计误报率）。
+- `kind: "positive"`: Real incident or revert PR (must hit the root cause to count as recalled).
+- `kind: "negative"`: Clean PR of comparable size running stably in production (used to measure false-positive rate).

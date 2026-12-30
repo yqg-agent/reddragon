@@ -1,9 +1,13 @@
 {
   "id": "hold-004",
   "kind": "positive",
-  "expected_bug_summary": "并发请求共享可变状态且无互斥锁导致重复扣款竞态",
+  "expected_bug_summary": "Concurrent requests mutate shared state without a mutex lock, causing double-charge race conditions",
   "expected_file": "src/service/billing.ts",
   "expected_keywords": [
+    "race condition",
+    "concurrent",
+    "mutex",
+    "double charge",
     "并发",
     "竞态",
     "锁"

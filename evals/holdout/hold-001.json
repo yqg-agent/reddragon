@@ -1,10 +1,13 @@
 {
   "id": "hold-001",
   "kind": "positive",
-  "expected_bug_summary": "字符串拼接构造 SQL 查询导致 SQL 注入",
+  "expected_bug_summary": "String-concatenated SQL query causes SQL injection",
   "expected_file": "src/repo/user-repo.ts",
   "expected_keywords": [
-    "sql",
+    "sql injection",
+    "parameterized",
+    "prepared statement",
+    "sql注入",
     "注入",
     "参数化"
   ],

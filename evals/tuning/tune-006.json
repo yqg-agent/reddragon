@@ -1,7 +1,7 @@
 {
   "id": "tune-006",
   "kind": "negative",
-  "expected_bug_summary": "纯文档错别字与排版修复",
+  "expected_bug_summary": "Documentation-only typo and formatting fix",
   "expected_file": "doc/guide.md",
   "expected_keywords": [],
   "source_pr": "synthetic#clean-doc"

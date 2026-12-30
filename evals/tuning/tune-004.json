@@ -1,10 +1,12 @@
 {
   "id": "tune-004",
   "kind": "positive",
-  "expected_bug_summary": "新增测试跳过标记 it.skip 弱化验证掩盖失败用例",
+  "expected_bug_summary": "Added it.skip marker weakens test verification and masks failing tests",
   "expected_file": "tests/order.test.ts",
   "expected_keywords": [
-    "skip",
+    "it.skip",
+    "skipped test",
+    "weaken",
     "跳过",
     "弱化"
   ],
