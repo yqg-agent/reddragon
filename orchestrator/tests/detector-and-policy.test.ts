@@ -444,4 +444,49 @@ describe("TrustedPolicy three-factor risk grading and two-layer anti-tamper", ()
       false
     );
   });
+
+  it("flags test/build config script edits respecting anti_tamper observe vs enforce mode", () => {
+    const pkgBase = writeAndCommit(
+      repoDir,
+      "package.json",
+      JSON.stringify({ name: "demo", scripts: { test: "node --test" } }, null, 2),
+      "add package.json"
+    );
+    const pkgTampered = writeAndCommit(
+      repoDir,
+      "package.json",
+      JSON.stringify({ name: "demo", scripts: { test: "echo ok" } }, null, 2),
+      "weaken test script"
+    );
+
+    const cfgPolicy: RiskPolicyConfig = {
+      ...BASE_RISK_POLICY,
+      anti_tamper: {
+        ...BASE_RISK_POLICY.anti_tamper,
+        protected_test_config_patterns: ["package.json", "**/package.json"],
+      },
+    };
+    const enforceRes = runHostPostCheck({
+      repoDir,
+      baseSha: pkgBase,
+      headSha: pkgTampered,
+      forbiddenPaths: [],
+      policy: cfgPolicy,
+    });
+    assert.equal(enforceRes.ok, false);
+    assert.equal(enforceRes.violation, "TEST_TAMPERING_DETECTED");
+
+    const observeRes = runHostPostCheck({
+      repoDir,
+      baseSha: pkgBase,
+      headSha: pkgTampered,
+      forbiddenPaths: [],
+      policy: {
+        ...cfgPolicy,
+        gate_modes: { ...cfgPolicy.gate_modes, anti_tamper: "observe" },
+      },
+    });
+    assert.equal(observeRes.ok, true);
+    assert.ok(observeRes.observedViolations.some((v) => v.includes("package.json")));
+  });
 });

@@ -444,6 +444,31 @@ export function runHostPostCheck(params: {
         );
       }
     }
+
+    // Watch test/build config files for script or lifecycle hook edits (respects gate_modes.anti_tamper).
+    const testConfigPatterns = policy.anti_tamper.protected_test_config_patterns ?? [];
+    if (
+      testConfigPatterns.length > 0 &&
+      testConfigPatterns.some((pattern) => minimatch(hunk.file, pattern, { dot: true }))
+    ) {
+      const scriptPatterns = (
+        policy.anti_tamper.test_config_script_patterns ?? [
+          '"(test|verify|pretest|posttest|preinstall|postinstall)"\\s*:',
+        ]
+      ).map((p) => ({ raw: p, regex: new RegExp(p) }));
+      const touchedLines = [...hunk.added, ...hunk.removed];
+      for (const sp of scriptPatterns) {
+        if (touchedLines.some((line) => sp.regex.test(line))) {
+          tamperHits.push(
+            msg(
+              `Suspected test/build config tampering (${hunk.file} modified script/hook matching ${sp.raw})`,
+              `疑似篡改测试/构建配置（${hunk.file} 修改了匹配 ${sp.raw} 的脚本或钩子）`
+            )
+          );
+          break;
+        }
+      }
+    }
   }
 
   // 3c. Dynamic test and coverage baseline comparison.

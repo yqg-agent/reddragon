@@ -205,6 +205,8 @@ export interface RiskPolicyConfig {
     local_verify_max_rounds: number;
     review_remediate_max_rounds: number;
     max_wall_time_sec: number;
+    /** Optional cumulative wall-time cap across retries and fix loops (default 5400s). */
+    max_total_wall_time_sec?: number;
     invalidate_approvals_on_new_commit: boolean;
   };
   gate_modes: {
@@ -221,6 +223,10 @@ export interface RiskPolicyConfig {
     warn_suppression_patterns: string[];
     assertion_patterns: string[];
     test_file_patterns: string[];
+    /** Optional config files watched for test/build script tampering. */
+    protected_test_config_patterns?: string[];
+    /** Regexes flagging script/lifecycle changes inside protected test/build configs. */
+    test_config_script_patterns?: string[];
     block_assertion_net_decrease: boolean;
     block_test_file_deletion: boolean;
     block_skipped_count_increase: boolean;

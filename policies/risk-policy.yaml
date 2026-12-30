@@ -30,6 +30,8 @@ defaults:
   local_verify_max_rounds: 3
   review_remediate_max_rounds: 3
   max_wall_time_sec: 1800
+  # Cumulative deadline across all retries, local fixes, and review fixes.
+  max_total_wall_time_sec: 5400
   invalidate_approvals_on_new_commit: true
 
 # Three-state gate switches (off / observe / enforce); new gates start in observe
@@ -104,6 +106,37 @@ path_rules:
     - "**/__tests__/**"
     - "**/*.test.*"
     - "**/*.spec.*"
+    # Dependency manifests, lockfiles, and build/test configs require at least L1 review.
+    - "package.json"
+    - "**/package.json"
+    - "package-lock.json"
+    - "**/package-lock.json"
+    - "pnpm-lock.yaml"
+    - "**/pnpm-lock.yaml"
+    - "yarn.lock"
+    - "**/yarn.lock"
+    - "go.mod"
+    - "**/go.mod"
+    - "go.sum"
+    - "**/go.sum"
+    - "pyproject.toml"
+    - "**/pyproject.toml"
+    - "uv.lock"
+    - "**/uv.lock"
+    - "requirements*.txt"
+    - "**/requirements*.txt"
+    - "Cargo.toml"
+    - "**/Cargo.toml"
+    - "Cargo.lock"
+    - "**/Cargo.lock"
+    - "vitest.config.*"
+    - "**/vitest.config.*"
+    - "jest.config.*"
+    - "**/jest.config.*"
+    - "pytest.ini"
+    - "**/pytest.ini"
+    - "tsconfig*.json"
+    - "**/tsconfig*.json"
   L0:
     - "doc/**"
     - "docs/**"
@@ -146,6 +179,22 @@ anti_tamper:
     - "**/test_*.py"
     - "**/*Test.java"
     - "**/*Tests.cs"
+  # Observe test/build config script edits to catch indirect test-runner weakening.
+  protected_test_config_patterns:
+    - "package.json"
+    - "**/package.json"
+    - "vitest.config.*"
+    - "**/vitest.config.*"
+    - "jest.config.*"
+    - "**/jest.config.*"
+    - "pytest.ini"
+    - "**/pytest.ini"
+    - "pyproject.toml"
+    - "**/pyproject.toml"
+    - "tsconfig*.json"
+    - "**/tsconfig*.json"
+  test_config_script_patterns:
+    - '"(test|verify|pretest|posttest|preinstall|postinstall)"\s*:'
   block_assertion_net_decrease: true
   block_test_file_deletion: true
   block_skipped_count_increase: true
