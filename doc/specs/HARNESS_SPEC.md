@@ -1,36 +1,38 @@
-# RedDragon Agent 无关执行器与沙箱规范（HARNESS_SPEC）
+# RedDragon Agent-Agnostic Runner & Sandbox Specification (HARNESS_SPEC)
 
-> **产品版本**：`v0.1.0`（策略 `policies/*.yaml` 为 `schema_version: "2.1"`，沙箱契约 JSON 为 `"2.0"`，产品版本与 Schema 版本相互独立）
-> **对应模块**：`harness/`、`orchestrator/src/runner/`、`orchestrator/src/store/`、`skills/verify/`
-> **核心原则**：Agent 即无状态受限插件；约束在环境与宿主机，不在 Prompt；**沙箱产出物默认不可信**；**工具链按目标仓库自动探测**。
+> **中文辅助文档**: [HARNESS_SPEC.zh-CN.md](./HARNESS_SPEC.zh-CN.md)
 
----
-
-## 1. 核心设计原则与信任假设
-
-1. **零凭据入箱（Zero-Credential Sandbox）**：容器内绝不挂载生产密钥、Git Push Token、发布凭证、飞书自建应用凭证。容器仅持有由内部私有化 LLM 网关签发的**单任务短时代理令牌**（绑定允许模型、过期时间与硬费用上限）。
-2. **双层不可信隔离**：容器内执行的 Agent 可修改 `/workspace/repo`（`rw`），因此容器内的**退出码、`result.json`、`head_sha`、`changed_files`、`model`、`verification.passed` 均视为不可信提示信息**，宿主机必须在容器退出后独立核验。
-3. **验证脚本受保护**：端到端 `verify` 脚本位于受保护主干快照（`/workspace/policy/verify/`），Agent 只读调用以进行自检；宿主机与 CI 在放行前会**用受保护主干的 `verify` 再次独立执行**，杜绝 Agent 修改测试脚本造假。
+> **Product Version**: `v0.1.0` (policies in `policies/*.yaml` use `schema_version: "2.1"`, sandbox contract JSON uses `"2.0"`; product version and schema version are independent)
+> **Corresponding Modules**: `harness/`, `orchestrator/src/runner/`, `orchestrator/src/store/`, `skills/verify/`
+> **Core Principles**: Agents are stateless, constrained plugins; constraints live in the environment and host, not in prompts; **sandbox artifacts are untrusted by default**; **toolchains are auto-detected per target repository**.
 
 ---
 
-## 2. 一次性沙箱文件系统布局（Mount Layout）
+## 1. Core Design Principles & Trust Assumptions
 
-每次任务运行创建一个独立的**隔离克隆**（`git clone --no-hardlinks` 并移除 `origin` 远端，避免 `git worktree` 暴露宿主机 `.git` 绝对路径指针与远端凭据）与一次性（Ephemeral）容器：
+1. **Zero-Credential Sandbox**: Never mount production secrets, Git push tokens, release credentials, or Feishu/Lark custom app credentials inside the container. The container holds only a **single-task ephemeral proxy token** issued by the internal private LLM gateway (bound to allowlisted models, an expiration time, and a hard cost cap).
+2. **Dual-Layer Untrusted Isolation**: The agent executing inside the container has write access (`rw`) to `/workspace/repo`, so the container's **exit code, `result.json`, `head_sha`, `changed_files`, `model`, and `verification.passed` are all treated as untrusted hints**. The host must independently verify them after the container exits.
+3. **Protected Verification Scripts**: The end-to-end `verify` scripts reside in a protected base-branch snapshot (`/workspace/policy/verify/`), invoked read-only by the agent for self-checks; before releasing a change, the host and CI **independently re-run `verify` from the protected base branch**, preventing the agent from tampering with test scripts to fake passing results.
 
-| 容器内路径 | 挂载权限 | 内容说明 |
+---
+
+## 2. Ephemeral Sandbox Mount Layout
+
+Each task run creates an independent **isolated clone** (`git clone --no-hardlinks` with the `origin` remote removed, avoiding `git worktree` exposing host `.git` absolute paths and remote credentials) and an ephemeral container:
+
+| Container Path | Mount Mode | Description |
 | :--- | :--- | :--- |
-| `/workspace/repo` | `rw` | 目标仓库独立克隆目录（`--no-hardlinks`、已移除 `origin`，检出 `agent/<task_id>` 特性分支） |
-| `/workspace/policy` | **`ro`（只读）** | 保留原始目录层级的主干可信快照：`AGENTS.md`、`REVIEW.md`、`policies/risk-policy.yaml`、`policies/reliability-checklist.yaml`、`skills/verify/` |
-| `/workspace/io/task.json` | **`ro`（只读）** | 编排器下发的任务输入契约 |
-| `/workspace/io/result.json` | `rw` | 适配器退出前写入的结构化观测结果（**不可信**，仅供排障与指标采集） |
-| `/workspace/io/artifacts/` | `rw` | 日志与验证证据目录（编译日志、测试报告、截图、原始 Agent 输出），**宿主机必须归档后再清理临时目录** |
+| `/workspace/repo` | `rw` | Independent clone of the target repository (`--no-hardlinks`, `origin` removed, checked out to the `agent/<task_id>` feature branch) |
+| `/workspace/policy` | **`ro` (read-only)** | Trusted snapshot of the base branch preserving original directory hierarchy: `AGENTS.md`, `REVIEW.md`, `policies/risk-policy.yaml`, `policies/reliability-checklist.yaml`, `skills/verify/` |
+| `/workspace/io/task.json` | **`ro` (read-only)** | Task input contract dispatched by the orchestrator |
+| `/workspace/io/result.json` | `rw` | Structured observation output written by the adapter before exiting (**untrusted**, used only for troubleshooting and metrics collection) |
+| `/workspace/io/artifacts/` | `rw` | Logs and verification evidence directory (build logs, test reports, screenshots, raw agent output); **the host must archive it before cleaning up temporary directories** |
 
-> **重要修正**：主干快照**保留相对目录层级**（如 `/workspace/policy/policies/risk-policy.yaml`），避免扁平化覆盖同名文件。
+> **Key Revision**: The base-branch snapshot **preserves relative directory hierarchy** (e.g., `/workspace/policy/policies/risk-policy.yaml`) to prevent flattening from overwriting files with the same name.
 
 ---
 
-## 3. 统一输入契约（`task.json`）
+## 3. Unified Input Contract (`task.json`)
 
 ```json
 {
@@ -51,10 +53,10 @@
     "work_branch": "agent/rd-2026-0042"
   },
   "estimated_risk_level": "L1",
-  "objective": "实现任务状态机的阶段独立预算控制",
+  "objective": "Implement stage-isolated budget controls for the task state machine",
   "acceptance_criteria": [
-    "本地 verify 预算与评审整改预算相互独立，各上限 3 轮",
-    "基础设施故障（退出码 40）支持指数退避重试且不扣减代码修复预算"
+    "Local verify budget and review remediation budget are independent, each capped at 3 rounds",
+    "Infrastructure failures (exit code 40) support exponential backoff retries without deducting code-fix budget"
   ],
   "feedback_context": {
     "stage": null,
@@ -84,15 +86,15 @@
 }
 ```
 
-### 字段说明
-* `mode`：`IMPLEMENT`（首次实现）、`LOCAL_FIX`（本地验证失败自愈）、`REVIEW_FIX`（双轨评审/人工意见整改）。
-* `estimated_risk_level`：仅作准入估算，**最终风险等级一律由宿主机基于真实 Diff 重新计算**。
-* `feedback_context.log_excerpt_path`：宿主机从上一轮归档的 `artifacts/` 中截取的脱敏失败日志摘要（挂载至只读 `/workspace/io/feedback.log`），确保 Agent 在修复轮次能看到真实报错。
-* **Prompt Injection 隔离**：外部工单的 `objective` 与评论必须通过模板标记为“不可信任务数据”，禁止直接拼接 Shell 命令（统一通过 `jq`/环境变量/文件传递）。
+### Field Notes
+* `mode`: `IMPLEMENT` (initial implementation), `LOCAL_FIX` (self-healing after local verification failure), `REVIEW_FIX` (remediation after dual-track review or human feedback).
+* `estimated_risk_level`: Used for intake estimation only; **the final risk level is always recomputed by the host from the actual diff**.
+* `feedback_context.log_excerpt_path`: Redacted failure-log excerpt extracted by the host from the previous round's archived `artifacts/` (mounted read-only at `/workspace/io/feedback.log`), ensuring the agent sees real error messages during fix rounds.
+* **Prompt Injection Isolation**: External ticket `objective` text and comments must be demarcated via templates as "untrusted task data" and must never be concatenated directly into shell commands (always pass via `jq`, environment variables, or files).
 
 ---
 
-## 4. 观测输出契约（`result.json`）与真实性核验
+## 4. Observation Output Contract (`result.json`) & Authenticity Verification
 
 ```json
 {
@@ -115,57 +117,57 @@
 }
 ```
 
-### 宿主机独立事实源（严禁使用 `result.json` 覆盖）
+### Authoritative Host Sources of Truth (Never Override with `result.json`)
 
-| 裁决字段 | 权威来源 | 说明 |
+| Verdict Field | Authoritative Source | Description |
 | :--- | :--- | :--- |
-| `actual_coding_model` | **LLM 网关审计日志** | 通过单任务令牌反查真实调用的模型与厂商家族，用于异构安全评审校验 |
-| `actual_cost_usd` | **LLM 网关计费账本** | 用于费用熔断与成本报表，不信任容器上报值 |
-| `actual_head_sha` | **宿主机 `git rev-parse`** | 在禁用了 hooks/fsmonitor/extdiff 的干净环境中解析 |
-| `actual_changed_files` | **宿主机 `git diff --name-status --no-renames base...head`** | 使用三点（merge-base）对比，防止主干前进误报，并覆盖重命名/删除操作 |
-| `actual_verify_passed` | **宿主机/CI 独立重跑可信 `verify`** | 容器内跑的 verify 仅用于加速 Agent 自纠 |
+| `actual_coding_model` | **LLM Gateway Audit Logs** | Look up the actual model and provider family invoked via the single-task token, used for heterogeneous security review checks |
+| `actual_cost_usd` | **LLM Gateway Billing Ledger** | Used for cost circuit-breaking and cost reporting; container-reported values are untrusted |
+| `actual_head_sha` | **Host `git rev-parse`** | Resolved in a clean environment with hooks, fsmonitor, and extdiff disabled |
+| `actual_changed_files` | **Host `git diff --name-status --no-renames base...head`** | Uses three-dot (merge-base) comparison to prevent false positives when the base branch advances, while capturing renames and deletions |
+| `actual_verify_passed` | **Host / CI independent re-run of trusted `verify`** | In-container `verify` runs are only used to accelerate agent self-correction |
 
 ---
 
-## 5. 标准化适配器退出码规范
+## 5. Standardized Adapter Exit Codes
 
-适配器必须在脚本内**明确区分**以下退出码，禁止将所有非零退出一律归为 `40`：
+Adapters must **explicitly distinguish** the following exit codes inside their scripts; mapping all non-zero exits uniformly to `40` is prohibited:
 
-| 退出码 | 语义 | 判定条件示例 | 编排器后续动作 |
+| Exit Code | Meaning | Example Trigger Conditions | Subsequent Orchestrator Action |
 | :---: | :--- | :--- | :--- |
-| `0` | 执行完成且容器内自检通过 | CLI 正常结束且 `verify` 返回 `0`（无主动升级标记） | 归档 `artifacts/` → 进入宿主机独立审计 `HOST_AUDIT` |
-| `10` | 代码已变更但容器内自检失败 | CLI 正常结束但 `verify` 或单测返回非 `0` | 归档失败日志摘要 → 消耗 1 次 `local_verify_budget` → `LOCAL_FIX` |
-| `20` | Agent 主动请求人类决策 | 结构化输出声明 `escalation.required == true`（如需求歧义、缺依赖、需白名单） | 挂起状态机 → 触发 `AGENT_REQUESTED_HUMAN` 决策卡片 |
-| `30` | 超时、超轮次或超费用预算 | 宿主机超时强杀、CLI 返回 turn/budget 超限错误、LLM 网关返回 `402/budget_exceeded` | 保留现场克隆目录与归档日志 → 触发 `BUDGET_EXCEEDED` |
-| `40` | 基础设施/网络/API 瞬时故障 | DNS/代理断开、LLM 网关 `5xx`/`429`、容器镜像拉取失败 | **指数退避重试**（基础 `[10s, 30s]`，叠加随机抖动 Jitter；`429` 优先尊重 `Retry-After` 响应头），不扣减代码修复轮次；耗尽后触发 `INFRA_FAILURE` |
-| 其他 | 未分类异常退出 | 脚本崩溃、OOMKilled (`137`) 等 | 视作 `INFRA_FAILURE` 或 `BUDGET_EXCEEDED`（OOM），升级人工 |
+| `0` | Execution completed and in-container self-check passed | CLI exited normally and `verify` returned `0` (no active escalation flag) | Archive `artifacts/` → enter independent host audit `HOST_AUDIT` |
+| `10` | Code modified, but in-container self-check failed | CLI exited normally, but `verify` or unit tests returned non-`0` | Archive failure log excerpt → consume 1 `local_verify_budget` round → `LOCAL_FIX` |
+| `20` | Agent proactively requested human decision | Structured output sets `escalation.required == true` (e.g., ambiguous requirement, missing dependency, allowlist needed) | Suspend state machine → trigger `AGENT_REQUESTED_HUMAN` decision card |
+| `30` | Wall-time, turn, or cost budget exceeded | Host timeout kill, CLI returns turn/budget exceeded error, or LLM gateway returns `402/budget_exceeded` | Preserve isolated clone directory and archived logs → trigger `BUDGET_EXCEEDED` |
+| `40` | Transient infrastructure / network / API failure | DNS/proxy disconnect, LLM gateway `5xx`/`429`, container image pull failure | **Exponential backoff retry** (base `[10s, 30s]` plus random jitter; honor `Retry-After` response header first on `429`), without deducting code-fix rounds; trigger `INFRA_FAILURE` once exhausted |
+| Other | Unclassified abnormal exit | Script crash, `OOMKilled` (`137`), etc. | Treat as `INFRA_FAILURE` or `BUDGET_EXCEEDED` (for OOM) and escalate to a human |
 
 ---
 
-## 6. 主流 Agent 适配器规范
+## 6. Mainstream Agent Adapter Specification
 
-统一入口：`/opt/reddragon/adapters/<adapter>/run.sh`
+Unified entrypoint: `/opt/reddragon/adapters/<adapter>/run.sh`
 
-| 适配器 | 关键非交互参数要求 | 预算与权限控制 |
+| Adapter | Key Non-Interactive Flag Requirements | Budget & Permission Controls |
 | :--- | :--- | :--- |
-| `claude-code` | `claude -p --output-format json --max-turns <N> --max-budget-usd <USD>` | 一次性强隔离容器推荐 `--permission-mode bypassPermissions`（或 `--permission-mode dontAsk --allowedTools ...`）；若使用 `--permission-mode auto`，必须在适配器内解析连续阻断退出原因并映射为 `20` 而非 `40` |
-| `codex` | `codex exec --json` | `--full-auto`（外部由容器网络与只读策略挂载兜底）；超出 turn/费用上限映射到退出码 `30` |
-| `opencode` | 无头 CLI 非交互模式 | 由适配器解析 JSON 事件流提取退出原因与 token 统计 |
-| `gemini-cli` | 非交互无头模式 | 同上；统一映射退出码 `0/10/20/30/40` |
+| `claude-code` | `claude -p --output-format json --max-turns <N> --max-budget-usd <USD>` | Strongly isolated ephemeral containers recommend `--permission-mode bypassPermissions` (or `--permission-mode dontAsk --allowedTools ...`); if `--permission-mode auto` is used, the adapter must parse repeated-block exit reasons and map them to `20` rather than `40` |
+| `codex` | `codex exec --json` | `--full-auto` (backed externally by container networking and read-only policy mounts); map turn/cost cap violations to exit code `30` |
+| `opencode` | Headless non-interactive CLI mode | Adapter parses the JSON event stream to extract exit reason and token statistics |
+| `gemini-cli` | Headless non-interactive mode | Same as above; uniformly map exit codes to `0/10/20/30/40` |
 
-> **预算参数说明**：并非所有 CLI（如部分 Codex/OpenCode/Gemini 版本）都原生支持 `--max-budget-usd`，适配器支持时透传尽力而为，**费用硬上限统一由受控模型网关真实账本 + 宿主机轮次间熔断兜底**。
+> **Budget Flag Note**: Not all CLIs (such as certain Codex/OpenCode/Gemini versions) natively support `--max-budget-usd`. Adapters pass it through on a best-effort basis where supported, while **hard cost caps are uniformly enforced by the controlled model gateway's real ledger plus host-side inter-round circuit breakers**.
 
-### 适配器必须遵守的 Git 安全约定
+### Mandatory Git Safety Conventions for Adapters
 
-1. 启动时显式配置隔离 Git 环境：
+1. Explicitly configure an isolated Git environment on startup:
    * `git config --global --add safe.directory /workspace/repo`
-   * 使用受限 bot 身份提交：`user.name="reddragon-sandbox"`, `user.email="sandbox@reddragon.invalid"`（避免未配置身份导致 `git commit` 失败）。
-2. **禁止盲目 `git add -A`**：提交前剔除 `.env*`、私钥后缀、临时构建缓存及超过单文件阈值（如 5MB）的二进制产物；优先按 `git diff --name-only` 与受控未跟踪文件列表暂存。
-3. **禁止改写历史**：宿主机校验 `git merge-base --is-ancestor <base_sha> <head_sha>`，若 Agent 执行了 `git reset` / `rebase` / 篡改 `base_sha`，直接判为 `FORBIDDEN_ACTION` 并升级人工。
+   * Commit with a restricted bot identity: `user.name="reddragon-sandbox"`, `user.email="sandbox@reddragon.invalid"` (prevents `git commit` failures caused by missing identity config).
+2. **Never blindly run `git add -A`**: Before committing, exclude `.env*`, private-key extensions, temporary build caches, and binary artifacts exceeding single-file thresholds (e.g., 5MB); prefer staging from `git diff --name-only` and controlled untracked-file lists.
+3. **Never rewrite history**: The host verifies `git merge-base --is-ancestor <base_sha> <head_sha>`. If the agent ran `git reset`, `rebase`, or tampered with `base_sha`, immediately classify as `FORBIDDEN_ACTION` and escalate to a human.
 
 ---
 
-## 7. 沙箱容器安全与网络基线
+## 7. Sandbox Container Security & Network Baseline
 
 ```bash
 docker run --rm \
@@ -192,55 +194,55 @@ docker run --rm \
   "${TOOLCHAIN_IMAGE}"
 ```
 
-### 7.1 分语言工具链镜像与自适应探测（`Toolchain Detector`）
+### 7.1 Per-Language Toolchain Images & Adaptive Detection (`Toolchain Detector`)
 
-由于目标业务仓库技术栈不固定，编排器在 `INTAKE → SANDBOX_CODING` 之间执行 **确定性栈探测**（不消耗 Token、仅读受保护主干文件）：
+Because target business repositories vary in tech stack, the orchestrator performs **deterministic stack detection** between `INTAKE → SANDBOX_CODING` (consumes zero tokens and reads only protected base-branch files):
 
-1. **优先级 1 — 仓库显式 Profile（受主干保护）**：若主干存在 `.reddragon/toolchain.yaml`（列入 `protected_files`），直接加载其镜像 Digest、构建/测试/覆盖率报告路径与 `verify` 入口；
-2. **优先级 2 — 自动特征探测（内置表）**：按仓库根目录与子目录（支持 Monorepo 多栈）特征文件匹配：
+1. **Priority 1 — Explicit Repository Profile (Protected on Base Branch)**: If `.reddragon/toolchain.yaml` exists on the base branch (listed in `protected_files`), directly load its image digest, build/test/coverage report paths, and `verify` entrypoint.
+2. **Priority 2 — Automatic Marker Detection (Built-In Table)**: Match marker files at the repository root and subdirectories (supporting multi-stack monorepos):
 
-| 特征文件 | 识别栈 | 沙箱镜像 Profile | 默认测试 / 覆盖率报告契约 | 常用包镜像源（只读） |
+| Marker Files | Detected Stack | Sandbox Image Profile | Default Test / Coverage Report Contract | Common Package Mirror (Read-Only) |
 | :--- | :--- | :--- | :--- | :--- |
-| `package.json` + lockfile | Node.js / TS（npm/pnpm/yarn） | `rd-sandbox-node` | JUnit XML / LCOV / Vitest JSON | 私有/境内 npm registry |
-| `pyproject.toml` / `requirements*.txt` | Python（uv/poetry/pip） | `rd-sandbox-python` | JUnit XML / Cobertura XML | 私有/境内 PyPI 镜像 |
-| `go.mod` | Go | `rd-sandbox-go` | `go test -json` / `coverprofile` | `GOPROXY` 私有/境内镜像 |
-| `pom.xml` / `build.gradle*` | Java / Kotlin | `rd-sandbox-jvm` | Surefire XML / JaCoCo XML | 私有/境内 Maven 仓库 |
-| `*.csproj` / `*.sln` | .NET | `rd-sandbox-dotnet` | TRX / Cobertura XML | 私有/境内 NuGet 源 |
-| `Cargo.toml` | Rust | `rd-sandbox-rust` | nextest JUnit / llvm-cov LCOV | 私有/境内 Cargo sparse 镜像 |
-| 无匹配或混合复杂栈 | 通用/自定义 | `rd-sandbox-base` | 强制要求仓库提供 `.reddragon/toolchain.yaml`，否则升级 `AGENT_REQUESTED_HUMAN` | 仅内部镜像 |
+| `package.json` + lockfile | Node.js / TS (npm/pnpm/yarn) | `rd-sandbox-node` | JUnit XML / LCOV / Vitest JSON | Private / domestic npm registry |
+| `pyproject.toml` / `requirements*.txt` | Python (uv/poetry/pip) | `rd-sandbox-python` | JUnit XML / Cobertura XML | Private / domestic PyPI mirror |
+| `go.mod` | Go | `rd-sandbox-go` | `go test -json` / `coverprofile` | `GOPROXY` private / domestic mirror |
+| `pom.xml` / `build.gradle*` | Java / Kotlin | `rd-sandbox-jvm` | Surefire XML / JaCoCo XML | Private / domestic Maven repository |
+| `*.csproj` / `*.sln` | .NET | `rd-sandbox-dotnet` | TRX / Cobertura XML | Private / domestic NuGet feed |
+| `Cargo.toml` | Rust | `rd-sandbox-rust` | nextest JUnit / llvm-cov LCOV | Private / domestic Cargo sparse mirror |
+| No match or complex mixed stack | Generic / Custom | `rd-sandbox-base` | Requires `.reddragon/toolchain.yaml` in the repo; otherwise escalates to `AGENT_REQUESTED_HUMAN` | Internal mirror only |
 
-3. **统一测试与覆盖率归一格式**：各栈测试结果由宿主机解析器统一转换为 `{ executed, passed, failed, skipped, line_coverage_pct, branch_coverage_pct }`，使 [RISK_POLICY.md](./RISK_POLICY.md) 的防作弊基线对比对所有语言一致生效。
-4. **Monorepo 多栈策略**：根目录命中多个栈时，宿主机根据 `actual_changed_files` 仅触发受影响子目录对应的 Toolchain Profile 与 `verify` 脚本。
-5. **自定义镜像审批**：若业务依赖特殊系统库或私有 SDK，允许在 `toolchain.yaml` 引用企业内部镜像仓中**经安全扫描签名且固定 Digest** 的镜像。
+3. **Unified Test & Coverage Normalization**: Host parsers normalize test outcomes across stacks into `{ executed, passed, failed, skipped, line_coverage_pct, branch_coverage_pct }`, ensuring the anti-tamper baseline comparisons in [RISK_POLICY.md](./RISK_POLICY.md) apply consistently across all languages.
+4. **Monorepo Multi-Stack Strategy**: When multiple stacks are detected at the root, the host triggers only the toolchain profiles and `verify` scripts for subdirectories affected by `actual_changed_files`.
+5. **Custom Image Approval**: If a project depends on special system libraries or private SDKs, `toolchain.yaml` may reference an image in the enterprise internal registry that is **security-scanned, signed, and pinned by digest**.
 
-> **镜像落地现状（`v0.1.0`）**：`harness/sandbox/` 当前已内置 `Dockerfile.base`、`Dockerfile.gate`、`Dockerfile.go`、`Dockerfile.node`、`Dockerfile.python` 5 个镜像；JVM / .NET / Rust 镜像为 `v0.2.0` 规划（当前探测器已支持识别）。
+> **Image Implementation Status (`v0.1.0`)**: `harness/sandbox/` currently ships 5 built-in images: `Dockerfile.base`, `Dockerfile.gate`, `Dockerfile.go`, `Dockerfile.node`, and `Dockerfile.python`. JVM / .NET / Rust images are planned for `v0.2.0` (the detector already recognizes them).
 
-### 7.2 关键安全与合规基线（两层合规模型）
+### 7.2 Key Security & Compliance Baselines (Two-Layer Compliance Model)
 
-1. **必须配置 `NO_PROXY`**：确保容器内请求内部 `reddragon-llm-gateway` 不被错误路由到 `egress-proxy`。
-2. **执行沙箱侧 + 出网策略层（兼容三套 Preset）**：
-   * **执行沙箱侧**：代理层默认 **DENY ALL**，容器永远禁止直连任意未知外网与 CLI 遥测域名，仅放行内部/境内合规包镜像源（仅限 `GET/HEAD`）与受控模型网关；
-   * **出网策略层**：`airgapped-enterprise`（`strict_id` + `enforce_no_cross_border: true`）严禁跨境；`public-cloud`（`endpoint_and_prefix`）按 `allowed_endpoint_hosts` 与 `global_zdr`（须声明 `zero_data_retention: true`）放行；`local-solo`（`loopback_only`）仅放行本机回环地址；
-   * 适配器启动前强制注入禁遥测环境变量（例如 `DO_NOT_TRACK=1`、`DISABLE_TELEMETRY=1`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`、`CODEX_DISABLE_TELEMETRY=1` 等，按各 CLI 实际支持项维护）。
-3. **禁止外发 `POST/PUT/PATCH`**：代理仅允许向内部 LLM 网关发起推理 `POST`，其余所有目标严禁上传请求体（防止源码经 Prompt Injection 外泄）。
-4. **UID/GID 映射**：容器 UID/GID 与宿主机隔离克隆目录所有者一致，避免产生 root 或权限错乱的产物文件。
-5. **宿主机 Git 命令安全参数（`safeGit`）**：宿主机执行 Git 命令时统一隔离系统/全局配置（`GIT_CONFIG_NOSYSTEM=1`、`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_TERMINAL_PROMPT=0`），显式传递精确路径 `-c safe.directory=<absRepoDir>`（严禁 `*`），并强制追加 `-c core.quotepath=false -c core.symlinks=false -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c diff.external=`（`git diff` 追加 `--no-ext-diff --no-textconv --no-color`）与 `30s` 超时、`10MB` 缓冲上限，防止恶意 `.git/config` 注入与中文路径八进制转义绕过 glob。
-6. **产物归档生命周期与软链防护**：无论容器以何种退出码结束（含超时强杀），宿主机拷贝 `artifacts/` 前必须使用 `lstat` 校验拒绝符号链接（防软链逃逸读取宿主机文件）、限制单文件大小（`10MB`）、执行脱敏后归档（保留 14–30 天，定时清理），再清理临时 `runRoot`。
-7. **零凭据代推边界**：沙箱无 Push 凭据；由宿主机/独立受限 Bot 在通过 Gitleaks 与禁改路径检查后推送 `agent/<task_id>` 分支，严禁 force push。
+1. **`NO_PROXY` Is Mandatory**: Ensures container requests to the internal `reddragon-llm-gateway` are not mistakenly routed through `egress-proxy`.
+2. **Execution Sandbox Layer + Egress Policy Layer (Compatible with Three Presets)**:
+   * **Execution Sandbox Layer**: The proxy defaults to **DENY ALL**. Containers are permanently barred from directly reaching arbitrary external hosts or CLI telemetry domains, allowing only internal/domestic compliant package mirrors (`GET/HEAD` only) and the controlled model gateway.
+   * **Egress Policy Layer**: `airgapped-enterprise` (`strict_id` + `enforce_no_cross_border: true`) strictly forbids cross-border traffic; `public-cloud` (`endpoint_and_prefix`) allows traffic per `allowed_endpoint_hosts` and `global_zdr` (must declare `zero_data_retention: true`); `local-solo` (`loopback_only`) allows loopback addresses only.
+   * Before launching adapters, forcibly inject telemetry-disabling environment variables (e.g., `DO_NOT_TRACK=1`, `DISABLE_TELEMETRY=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CODEX_DISABLE_TELEMETRY=1`, maintained according to each CLI's supported options).
+3. **Block Outbound `POST/PUT/PATCH`**: The proxy permits inference `POST` requests only to the internal LLM gateway; uploading request bodies to any other destination is strictly prohibited (prevents source-code exfiltration via prompt injection).
+4. **UID/GID Mapping**: Match the container UID/GID to the host owner of the isolated clone directory to avoid root-owned or permission-broken artifacts.
+5. **Host Git Safety Flags (`safeGit`)**: When executing Git on the host, isolate system/global configs (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0`), pass the exact directory via `-c safe.directory=<absRepoDir>` (never `*`), and forcibly append `-c core.quotepath=false -c core.symlinks=false -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c diff.external=` (plus `--no-ext-diff --no-textconv --no-color` for `git diff`), with a `30s` timeout and `10MB` buffer limit, preventing malicious `.git/config` injection and octal-escaped non-ASCII paths from bypassing globs.
+6. **Artifact Archiving Lifecycle & Symlink Protection**: Regardless of container exit code (including timeout kills), before copying `artifacts/`, the host must validate with `lstat` to reject symbolic links (preventing symlink-escape reads of host files), enforce a per-file size limit (`10MB`), redact sensitive data, archive (retain 14–30 days with scheduled cleanup), and only then delete the temporary `runRoot`.
+7. **Zero-Credential Push Boundary**: The sandbox holds no push credentials; the host or a dedicated restricted bot pushes the `agent/<task_id>` branch only after passing Gitleaks and forbidden-path checks. Force push is strictly forbidden.
 
-### 7.3 LLM 网关契约、SQLite 并发与资源回收（下沉细则）
+### 7.3 LLM Gateway Contract, SQLite Concurrency & Resource Reclamation
 
-1. **受控 LLM 网关抽象契约**：可复用成熟网关（如 LiteLLM / OneAPI 等）或企业自建网关，但必须提供：① 按单任务签发带 TTL、模型白名单与金额硬上限的短时令牌（支持任务结束/熔断时吊销）；② 按 `(task_id, run_attempt)` 反查真实 `actual_coding_model`、`provider_family` 与 `actual_cost_usd` 的审计接口；③ 对外兼容 OpenAI / Anthropic 协议。
-2. **`node:sqlite` 并发与升级边界**：有状态模式使用 Node `22.5+` 内置 `node:sqlite`（懒加载 + WAL 模式，建议配置 `busy_timeout = 5000ms`）；无状态 `gate` 命令零 SQLite 依赖（Node `>= 20.11.0`）。当出现多实例跨机部署或高频并发写锁竞争（持续 `SQLITE_BUSY`）时升级为 PostgreSQL；生产单机需定时备份 DB 与 append-only `audit_events`。
-3. **孤儿容器 GC 与资源配额**：编排器应定期扫描带 `rd-` 前缀且超出 `max_wall_time_sec + 宽限期` 的孤儿容器并强杀回收；同步回收过期的 TTL 路径锁与超过 14–30 天的脱敏归档目录，并对单宿主机总并发容器数与临时磁盘设定硬配额。
+1. **Controlled LLM Gateway Contract**: Mature gateways (e.g., LiteLLM, OneAPI) or custom internal gateways may be reused, provided they offer: (1) per-task short-lived token issuance with TTL, model allowlist, and hard cost cap (revocable upon task completion or circuit-breaking); (2) an audit API returning the actual `actual_coding_model`, `provider_family`, and `actual_cost_usd` keyed by `(task_id, run_attempt)`; (3) OpenAI / Anthropic protocol compatibility.
+2. **`node:sqlite` Concurrency & Upgrade Boundary**: Stateful mode uses Node `22.5+` built-in `node:sqlite` (lazy-loaded + WAL mode, recommended `busy_timeout = 5000ms`). The stateless `gate` command has zero SQLite dependency (Node `>= 20.11.0`). Upgrade to PostgreSQL when deploying multiple instances across hosts or experiencing sustained write-lock contention (`SQLITE_BUSY`); single-host production setups must periodically back up the DB and append-only `audit_events`.
+3. **Orphan Container GC & Resource Quotas**: The orchestrator should periodically scan for `rd-`-prefixed containers exceeding `max_wall_time_sec + grace period` and force-remove them, simultaneously reclaim expired TTL path locks and redacted archives older than 14–30 days, and enforce hard per-host quotas on total concurrent containers and temporary disk usage.
 
 ---
 
-## 8. 宿主机独立后置校验（`HOST_AUDIT`）顺序
+## 8. Independent Host Post-Run Audit (`HOST_AUDIT`) Order
 
-1. **祖先与提交完整性校验**：校验 `base_sha` 仍是 `actual_head_sha` 的祖先，禁止强制改写历史。
-2. **密钥与敏感信息扫描**：宿主机对 `base_sha...actual_head_sha` 跑 Gitleaks；命中即 `SECRET_LEAK_DETECTED` 阻断并拒绝 Push。
-3. **禁止路径校验**：使用 `git diff --name-status --no-renames base_sha...actual_head_sha` 提取全部新增/修改/删除/重命名路径，与任务 `forbidden_paths` 及主干 `protected_files` 并集匹配；命中即 `FORBIDDEN_PATH_TOUCHED`。
-4. **防作弊检查**：按 [RISK_POLICY.md](./RISK_POLICY.md) 执行新增跳过标记、断言删减、测试数量与覆盖率对比校验。
-5. **风险重评**：按宿主机计算的真实文件列表、改动行数与发起人信任度重评 `actual_risk_level`。
-6. **独立验证**：按风险策略在受保护环境下运行必选单测与主干 `verify` 脚本（避免信任容器内自检结果）。
+1. **Ancestry & Commit Integrity Check**: Verify that `base_sha` remains an ancestor of `actual_head_sha`; disallow forced history rewrites.
+2. **Secret & Sensitive Data Scan**: Run Gitleaks on the host over `base_sha...actual_head_sha`; any match immediately blocks with `SECRET_LEAK_DETECTED` and refuses to push.
+3. **Forbidden Path Check**: Run `git diff --name-status --no-renames base_sha...actual_head_sha` to extract all added, modified, deleted, and renamed paths, match them against the union of task `forbidden_paths` and base-branch `protected_files`; any match immediately yields `FORBIDDEN_PATH_TOUCHED`.
+4. **Anti-Tamper Check**: Per [RISK_POLICY.md](./RISK_POLICY.md), check for newly added skip markers, deleted assertions, test-count drops, and coverage regressions.
+5. **Risk Re-Evaluation**: Recompute `actual_risk_level` from the host-computed file list, changed-line count, and initiator trust level.
+6. **Independent Verification**: Run required unit tests and the base-branch `verify` script in a protected environment per the risk policy (never trust in-container self-check results).

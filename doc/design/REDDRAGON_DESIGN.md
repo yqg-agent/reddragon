@@ -1,328 +1,330 @@
-# RedDragon 架构设计总案
+# RedDragon Architecture Design
 
-> **产品版本**：`v0.1.0`（对齐 `orchestrator/package.json`；策略 `policies/*.yaml` 为 `schema_version: "2.1"`，沙箱契约 JSON 为 `"2.0"`，产品版本与 Schema 版本相互独立）  
-> **状态**：代码就绪（对齐 `origin/main` `ee54312`；待外部发布与 Branch Protection 收尾）  
-> **适用仓库**：`yqg-agent/reddragon`  
-> **核心定位**：面向中文研发团队的 **Agent 无关全自动研发治理与验证控制面**（Agent-Agnostic Governance & Verification Control Plane）  
-> **分层原则**：本文档只定义**信任边界、状态流转、分层配置、关键不变量与模块职责**；具体 CLI 参数、API 契约、数据库调优、GC 脚本与部署细则一律下沉至 `doc/specs/`（见 §6）。
+> **中文辅助文档**: [REDDRAGON_DESIGN.zh-CN.md](./REDDRAGON_DESIGN.zh-CN.md)
 
----
-
-## 1. 背景、目标与非目标
-
-### 1.1 背景
-
-随着 Coding Agent 承担越来越多编码与修复任务，研发瓶颈已从“写代码”转移到**验证、评审、安全门禁、发布回滚与人类注意力分配**。行业实践表明，真正可落地的形态不是“黑盒全自动包圆”，而是 **Agent 无关的执行沙箱 + 确定性工程门禁 + 基于风险分级的人机协同（HITL）+ 可快速回滚的制品交付**。
-
-### 1.2 设计目标
-
-1. **Agent 无关与可插拔**：底层执行器可在 Claude Code、Codex CLI、OpenCode、Gemini CLI 等工具间替换，安全边界与质量门禁不绑定任何单一 Agent。
-2. **三权分立、不可绕过**：将一次变更拆成三个互不兼任的角色——**执行者**（零凭据沙箱内写代码）、**审查者**（独立上下文与异构模型找问题）、**裁判者**（从受保护主干读取的确定性规则与人类审批）。
-3. **分层门禁与可退坡**：区分 **Layer 0 不可降级硬不变量**（禁止设为 `off`/`observe`）与**渐进软门禁**（支持 `off → observe → enforce` 三态切换），并在护栏恶化时自动收紧权限。
-4. **多环境开箱即用**：通过正交 5 层配置与 3 套 Preset，同时覆盖公有云开源零设施场景（`public-cloud`）、本机个人回环场景（`local-solo`）与企业内网强合规场景（`airgapped-enterprise`）。
-5. **可恢复、可审计、可控成本**：有状态编排持久化任务与锁，所有决策/审批/评审结论严格绑定 `Commit SHA`，具备阶段独立预算与真实费用硬熔断。
-
-### 1.3 非目标（Non-Goals）
-
-* **不追求高风险变更的 100% 无人值守**：资金、鉴权、加密、Schema 迁移、CI 工作流、`policies/**`、`AGENTS.md`、`REVIEW.md`、`CODEOWNERS`、`.reddragon/**`、`skills/verify/**`、`harness/**`、`Dockerfile*` 与 `**/infra/**` 均属于受保护/L2 范畴，必须显式人类审批。
-* **不重复造代码托管与 CI/CD 底座**：复用 GitHub 的 Branch Protection / Rulesets、CODEOWNERS、Merge Queue、Environments 与 GitHub Actions。
-* **不在当前阶段自建云端 SaaS 或灰度平台**：默认不依赖 K8s/Argo Rollouts/Prometheus/Feature Flag，预留 `ReleaseDriver` 接口供后续扩展。
-* **不替代人类做架构决策与方向判断**：需求是否值得做、跨系统演进仍由人类拍板。
+> **Product Version**: `v0.1.0` (aligned with `orchestrator/package.json`; policies `policies/*.yaml` use `schema_version: "2.1"` and sandbox contract JSON uses `"2.0"` — product version and schema versions are independent)  
+> **Status**: Code-ready (aligned with `origin/main` `ee54312`; pending external release publication and Branch Protection finalization)  
+> **Repository**: `yqg-agent/reddragon`  
+> **Core Positioning**: An **Agent-Agnostic Governance & Verification Control Plane** for Chinese R&D teams  
+> **Layering Principle**: This document defines only **trust boundaries, state transitions, layered configuration, key invariants, and module responsibilities**. Detailed CLI flags, API contracts, database tuning, GC scripts, and deployment specifics live in `doc/specs/` (see §6).
 
 ---
 
-## 2. 核心设计原则
+## 1. Background, Goals, and Non-Goals
 
-| 原则 | 具体含义 |
+### 1.1 Background
+
+As Coding Agents take on more implementation and bug-fixing work, the R&D bottleneck has shifted from "writing code" to **verification, code review, security gates, release rollback, and human attention allocation**. Industry experience shows that the practical path is not a "black-box fully autonomous end-to-end agent," but rather an **agent-agnostic execution sandbox + deterministic engineering gates + risk-tiered human-in-the-loop (HITL) governance + fast-rollback artifact delivery**.
+
+### 1.2 Design Goals
+
+1. **Agent-agnostic and pluggable**: The underlying executor can be swapped across Claude Code, Codex CLI, OpenCode, Gemini CLI, and similar tools; security boundaries and quality gates are never tied to any single agent.
+2. **Separation of powers, non-bypassable**: Each change is split across three strictly separated roles — **Executor** (writes code inside a zero-credential sandbox), **Reviewer** (identifies defects using an independent context and heterogeneous model), and **Judge** (deterministic rules read from the protected base branch plus human approvals).
+3. **Layered gates with progressive degradation**: Distinguishes **Layer 0 non-downgradable hard invariants** (cannot be set to `off`/`observe`) from **progressive soft gates** (support `off → observe → enforce` transitions), automatically tightening permissions when guardrails degrade.
+4. **Out-of-the-box multi-environment support**: Orthogonal 5-layer configuration and 3 Presets cover public-cloud open-source zero-infrastructure setups (`public-cloud`), local solo loopback setups (`local-solo`), and enterprise air-gapped high-compliance setups (`airgapped-enterprise`).
+5. **Recoverable, auditable, and cost-controlled**: Stateful orchestration persists tasks and locks, strictly binds all decisions/approvals/review verdicts to a `Commit SHA`, and enforces per-phase independent budgets alongside real-cost hard circuit breakers.
+
+### 1.3 Non-Goals
+
+* **No 100% unattended execution for high-risk changes**: Money movement, authentication/authorization, cryptography, schema migrations, CI workflows, `policies/**`, `AGENTS.md`, `REVIEW.md`, `CODEOWNERS`, `.reddragon/**`, `skills/verify/**`, `harness/**`, `Dockerfile*`, and `**/infra/**` are protected/L2 scope and require explicit human approval.
+* **No reinvention of source hosting or CI/CD foundations**: Reuses GitHub Branch Protection / Rulesets, CODEOWNERS, Merge Queue, Environments, and GitHub Actions.
+* **No custom cloud SaaS or progressive-delivery platform in the current phase**: Does not require K8s/Argo Rollouts/Prometheus/Feature Flags by default; reserves a `ReleaseDriver` interface for future extension.
+* **No replacing human architectural decisions or product direction**: Humans still decide whether a requirement is worth building and how cross-system architecture should evolve.
+
+---
+
+## 2. Core Design Principles
+
+| Principle | Concrete Meaning |
 | :--- | :--- |
-| **约束在环境，不在 Prompt** | 能用容器边界、Git 权限、Linter、CI 强制执行的规则，一律迁出 Prompt；仅在 `AGENTS.md` 保留朴素陈述供规划器阅读。 |
-| **可信事实只来自主干与宿主机** | 策略、评审规则、验证脚本、真实 `changed_files` 与覆盖率，必须由宿主机或可信 CI 基于 `origin/main` 独立计算，绝不信任沙箱产出物 `result.json`。 |
-| **验证等于真实运行** | 除单测/构建外，提供受保护 `verify` 端到端冒烟能力；门禁本身坚持只用真实运行证据裁决。 |
-| **评审必须收敛** | 设定 Nit 上限（≤ 3 条）与整改轮次上限，基于 `fingerprint` 去重禁止重复报告旧问题，同类问题合并提示一次修全。 |
-| **可信作者 + 风险分级** | 仅受信任作者的 L0 低风险变更可走免人工审批合入通道；谁发起任务谁负责；Bot Approve 永不计入人类审批名额。 |
-| **渐进门禁先跑 Observe** | 非硬红线的新策略/新评审规则先仅记录“若开启将拦截什么”，验证误报率后再切 `enforce`。 |
-| **用 Eval 评价评审器** | 把历史事故/Revert 沉淀为调优集与盲测集（当前内置 14 个公开脱敏样本作为冷启动冒烟基线，生产团队建议扩充至 ≥ 30 个），改规则或换模型后必须回归。 |
-| **可逆优先、共享上下文** | 小步提交 + 向下兼容迁移（Expand-Contract）+ 不可变 Artifact/Tag 一键回滚（Feature Flag 仅作未来接灰度平台时的可选能力）；通过开放频道与按需模块 Explainer 保持团队理解。 |
+| **Constraints live in the environment, not prompts** | Any rule enforceable via container boundaries, Git permissions, linters, or CI is moved out of prompts; `AGENTS.md` keeps only plain statements for the planner to read. |
+| **Trusted facts come only from the base branch and host** | Policies, review rules, verification scripts, true `changed_files`, and coverage must be computed independently by the host or trusted CI against `origin/main`; never trust sandbox artifact `result.json`. |
+| **Verification means real execution** | Beyond unit tests and builds, a protected `verify` end-to-end smoke capability is provided; gates themselves judge solely on real execution evidence. |
+| **Reviews must converge** | Enforces a nit cap (≤ 3 items) and remediation round cap, deduplicates via `fingerprint` to prevent re-reporting old issues, and groups similar findings so they are fixed in a single pass. |
+| **Trusted author + risk tiering** | Only L0 low-risk changes from trusted authors may take the approval-free merge path; whoever initiates a task owns it; Bot approvals never count toward human approval quotas. |
+| **Progressive gates run in Observe first** | New non-hard-line policies and review rules initially record only "what would have been blocked," moving to `enforce` only after verifying false-positive rates. |
+| **Evaluate reviewers with Evals** | Historical incidents and reverts are distilled into tuning and holdout sets (currently 14 built-in public sanitized samples as a cold-start smoke baseline; production teams should expand to ≥ 30); regressions are mandatory after rule or model changes. |
+| **Reversibility first, shared context** | Small commits + backward-compatible migrations (Expand-Contract) + one-click immutable Artifact/Tag rollback (Feature Flags remain optional for future progressive-delivery integration); open channels and on-demand module Explainers keep the team aligned. |
 
-### Layer 0 不可降级硬不变量
+### Layer 0 Non-Downgradable Hard Invariants
 
-以下规则**严禁**被任何 Preset、`gate_modes` 或仓级配置降级为 `off`/`observe`：
+The following rules **MUST NOT** be downgraded to `off`/`observe` by any Preset, `gate_modes`, or repository-level config:
 
-1. Git 祖先完整性（禁止 `reset`/`rebase` 改写 `base_sha`）；
-2. 受保护路径与任务禁改路径拦截（Agent 自动分支触碰即硬阻断；人工维护者 PR 强制升为 L2 + `CODEOWNER` 审批）；
-3. Gitleaks 密钥泄漏拦截（Fail-Closed）；
-4. 审批与决策的 `Commit SHA` 强绑定（新 Commit 推入即作废旧审批）；
-5. 禁止 `ESCALATED` 等异常态流向 `MERGE_QUEUE` 或 `PROD_DEPLOY`。
+1. Git ancestry integrity (forbids `reset`/`rebase` rewriting `base_sha`);
+2. Protected-path and task-forbidden-path interception (hard-blocked if touched on an automated agent branch; escalated to L2 + `CODEOWNER` approval on human maintainer PRs);
+3. Gitleaks secret-leak interception (Fail-Closed);
+4. Strict `Commit SHA` binding for approvals and verdicts (pushing a new commit invalidates prior approvals);
+5. Prohibiting abnormal states such as `ESCALATED` from transitioning to `MERGE_QUEUE` or `PROD_DEPLOY`.
 
 ---
 
-## 3. 总体架构（5 层解耦与信任边界）
+## 3. Overall Architecture (5-Layer Decoupling & Trust Boundaries)
 
 ```mermaid
 flowchart TB
-    subgraph L1["Layer 1: 可信策略与配置面 (仅读 origin/main)"]
+    subgraph L1["Layer 1: Trusted Policy & Config Plane (origin/main only)"]
         P1["AGENTS.md / REVIEW.md / CODEOWNERS"]
-        P2["presets/ + 5 层配置 + policies/*.yaml"]
-        P3["trusted-policy / 单调合并 / Policy Diff Guard"]
-        P4["受保护验证脚本 skills/verify/"]
+        P2["presets/ + 5-layer config + policies/*.yaml"]
+        P3["trusted-policy / monotonic merge / Policy Diff Guard"]
+        P4["Protected verification scripts skills/verify/"]
     end
 
-    subgraph L2["Layer 2: 编排与人机交互面 (有状态 / 无状态双模)"]
-        O1["事件入口 (CLI / ci-entry / dispatch / callback)"]
-        O2["状态机 + SQLite WAL 持久化 + TTL 路径锁"]
-        H1["HitlProvider (默认 github-pr / 可选 feishu)"]
+    subgraph L2["Layer 2: Orchestration & HITL Plane (Stateful / Stateless Dual Mode)"]
+        O1["Event entrypoints (CLI / ci-entry / dispatch / callback)"]
+        O2["State machine + SQLite WAL persistence + TTL path locks"]
+        H1["HitlProvider (default github-pr / optional feishu)"]
     end
 
-    subgraph L3["Layer 3: 执行沙箱与模型出网层"]
-        E0["Toolchain Detector (栈自动探测)"]
-        E1["一次性零凭据容器 (独立 clone + 只读挂载 + 禁遥测)"]
-        E2["多 Agent 适配器 (claude / codex / opencode / gemini)"]
-        GW["受控模型出网 / LLM Gateway (白名单 + 计费审计)"]
+    subgraph L3["Layer 3: Execution Sandbox & Model Egress Layer"]
+        E0["Toolchain Detector (auto stack detection)"]
+        E1["Ephemeral zero-credential container (isolated clone + RO mounts + telemetry off)"]
+        E2["Multi-agent adapters (claude / codex / opencode / gemini)"]
+        GW["Controlled model egress / LLM Gateway (allowlist + billing audit)"]
     end
 
-    subgraph L4["Layer 4: 宿主机校验与双轨评审门禁"]
-        V1["宿主机独立后置校验 (安全 Git / 三点 Diff / 防作弊)"]
-        V2["确定性扫描 (Gitleaks / Semgrep 离线基线 / OSV / License)"]
-        V3["Track A: Bug 评审 + 可靠性清单 + Voter 降噪"]
-        V4["Track B: 异构厂商安全语义评审 (绕过 Voter)"]
-        V5["DualReviewReport 归并裁决"]
+    subgraph L4["Layer 4: Host Verification & Dual-Track Review Gates"]
+        V1["Host independent post-check (safe Git / 3-dot diff / anti-tamper)"]
+        V2["Deterministic scans (Gitleaks / Semgrep offline baseline / OSV / License)"]
+        V3["Track A: Bug review + reliability checklist + Voter denoising"]
+        V4["Track B: Heterogeneous-vendor security semantic review (bypasses Voter)"]
+        V5["DualReviewReport merge verdict"]
     end
 
-    subgraph L5["Layer 5: 交付、观测与自进化"]
-        D1["GitHub Merge Queue / 串行合并保护"]
-        D2["ArtifactReleaseController (Staging 自动 + 人工放行生产 + 回滚)"]
-        D3["双边账本 / 单调熔断 / Eval 回归基准"]
+    subgraph L5["Layer 5: Delivery, Observability & Self-Evolution"]
+        D1["GitHub Merge Queue / serialized merge guard"]
+        D2["ArtifactReleaseController (auto Staging + manual Prod release + rollback)"]
+        D3["Dual-sided ledger / monotonic circuit breaker / Eval regression benchmark"]
     end
 
-    L1 -->|"只读配置与不变量"| L2
-    L1 -->|"不可篡改规则源"| L4
+    L1 -->|"Read-only config & invariants"| L2
+    L1 -->|"Tamper-proof rule source"| L4
     O1 --> O2
-    O2 -->|"任务契约"| E0 --> E1 --> E2
-    E2 -.->|"经受控出网"| GW
-    GW -.->|"真实模型家族与计费审计"| V4
-    E2 -->|"不可信 Diff 与日志"| V1
-    H1 -->|"验签 / 鉴权回调"| O2
+    O2 -->|"Task contract"| E0 --> E1 --> E2
+    E2 -.->|"Via controlled egress"| GW
+    GW -.->|"True model family & billing audit"| V4
+    E2 -->|"Untrusted diff & logs"| V1
+    H1 -->|"Signature-verified / auth callback"| O2
     V1 --> V2 --> V3 --> V5
     V2 --> V4 --> V5
-    V5 -->|"裁决绑定 SHA"| O2
-    O2 -->|"HITL 审批 / 告警"| H1
-    O2 -->|"通过且满足审批"| D1 --> D2 --> D3
-    D3 -.->|"事故案例 / 规则草案 PR"| L1
+    V5 -->|"SHA-bound verdict"| O2
+    O2 -->|"HITL approval / alert"| H1
+    O2 -->|"Passed & approved"| D1 --> D2 --> D3
+    D3 -.->|"Incident cases / rule draft PR"| L1
 ```
 
-> 图中仅表达 5 层组件依赖与主数据流，细粒度失败回灌与异常转移见 §4 状态机。`OPA` 仅作为规则复杂化后的远期规划，未在当前架构中占坑。
+> This diagram shows only the 5-layer component dependencies and primary data flow; fine-grained failure feedback and abnormal transitions appear in the §4 state machine. `OPA` is reserved solely as a long-term option if rules grow complex and is not wired into the current architecture.
 
-### 3.1 核心信任边界（Trust Boundaries）
+### 3.1 Core Trust Boundaries
 
-1. **沙箱产出物默认不可信**：容器内 `result.json`、`reported_model`、`reported_head_sha`、`verification.passed` 仅作排障观测；所有风险定级、防作弊、异构校验与费用熔断均以宿主机 Git 与模型网关真实审计为准。
-2. **三区物理隔离与 Fork 防护**：可复用工作流 `.github/workflows/reusable-gate.yml` 采用**不可变门禁镜像（`@sha256:` 锁定）+ 只读主干策略区 + 不可信 PR 数据区**三区隔离；严禁使用 `pull_request_target` 检出执行 PR 代码；严禁在持有 `LLM_API_KEY` 的 Job 内执行目标仓任何构建/测试/lifecycle 脚本（`npm ci --ignore-scripts`）。
-3. **宿主机安全 Git 与大 Diff 防 DoS**：宿主机读取 PR 仓库必须隔离 Git 配置并防中文路径八进制转义与软链攻击；过滤二进制/生成物，限制缓冲（`10MB`），有效文本 Diff 超 `20,000` 行时跳过 AI 评审直接按 L2 阻断（`DIFF_TOO_LARGE_FOR_AUTO_REVIEW`）。
-4. **归档产物安全与脱敏**：`artifacts/` 为容器可写目录，宿主机归档拷贝前须校验非符号链接（`lstat`）、限制单文件大小并强制脱敏，防止软链逃逸读取宿主机文件或泄露密钥。
-5. **凭据零入箱与受限代推**：生产密钥、Git Push Token、飞书凭证绝不进沙箱容器。沙箱无 Push 能力，由宿主机/独立受限 Bot 在通过 Gitleaks 与禁改路径检查后代推特性分支，禁止 force push。
-6. **执行沙箱侧 vs 出网策略层（两层合规模型）**：
-   * **执行沙箱侧**：容器永远禁止直连任意未知外网与 CLI 遥测域名；
-   * **出网策略层**：按 Preset 与 `model_policy.mode` / `enforce_no_cross_border` 决定放行目标（内网 `strict_id` 受控网关、`cn_compliant`、显式 `zero_data_retention: true` 的 `global_zdr`、`allowed_endpoint_hosts` 或 `loopback_hosts`）。
+1. **Sandbox artifacts are untrusted by default**: In-container `result.json`, `reported_model`, `reported_head_sha`, and `verification.passed` are used only for troubleshooting and observability. Risk tiering, anti-tamper checks, heterogeneity checks, and cost circuit breaking rely strictly on host Git output and true model-gateway audit records.
+2. **Three-zone physical isolation & fork protection**: The reusable workflow `.github/workflows/reusable-gate.yml` enforces three-zone isolation: an **immutable gate image (`@sha256:` pinned) + read-only base-branch policy zone + untrusted PR data zone**. Checking out and executing PR code under `pull_request_target` is strictly forbidden. Executing any target-repo build, test, or lifecycle script (`npm ci --ignore-scripts`) inside a job holding `LLM_API_KEY` is strictly forbidden.
+3. **Host safe Git & large-diff DoS protection**: When reading the PR repo on the host, Git configuration must be isolated and hardened against octal path escaping and symlink attacks. Binary and generated files are filtered, buffers are capped (`10MB`), and effective text diffs exceeding `20,000` lines skip AI review and block directly as L2 (`DIFF_TOO_LARGE_FOR_AUTO_REVIEW`).
+4. **Archive artifact safety & redaction**: `artifacts/` is writable by the container. Before archiving/copying on the host, entries must pass non-symlink validation (`lstat`), per-file size caps, and mandatory redaction to prevent symlink-escape host reads or secret leaks.
+5. **Zero credentials in sandbox & restricted proxy push**: Production keys, Git push tokens, and Feishu credentials never enter the sandbox container. The sandbox has no push capability; the host or a dedicated restricted bot pushes the feature branch only after passing Gitleaks and forbidden-path checks, with force push disallowed.
+6. **Execution-sandbox side vs. egress-policy layer (two-layer compliance model)**:
+   * **Execution-sandbox side**: Containers are always prohibited from connecting directly to arbitrary unknown external networks or CLI telemetry domains;
+   * **Egress-policy layer**: Governed by Preset and `model_policy.mode` / `enforce_no_cross_border`, permitting only approved targets (intranet `strict_id` controlled gateway, `cn_compliant`, `global_zdr` with explicit `zero_data_retention: true`, `allowed_endpoint_hosts`, or `loopback_hosts`).
 
-### 3.2 有状态 vs 无状态双模运行边界
+### 3.2 Stateful vs. Stateless Dual-Mode Boundaries
 
-| 维度 | 有状态编排模式（`dispatch` / `airgapped-enterprise`） | 无状态门禁模式（`reusable-gate` / `public-cloud`） |
+| Dimension | Stateful Orchestration Mode (`dispatch` / `airgapped-enterprise`) | Stateless Gate Mode (`reusable-gate` / `public-cloud`) |
 | :--- | :--- | :--- |
-| **持久化依赖** | Node `22.5+` 内置 `node:sqlite`（WAL + 懒加载） | **零 SQLite 依赖**（Node `>= 20.11.0` 可运行） |
-| **跨轮次记忆与防死循环** | DB 持久化 `local_fix_rounds` / `review_fix_rounds` / 路径锁 | 有效 Diff `≤ 20,000` 行全量评审（天然防增量绕过），超限直接阻断；借助真实 GitHub REST API（`[sig:<filesSig>]`、`app.id === 15368`、最多 10 次 commit 查询、`x-ratelimit-remaining >= 100`）统计失败轮次防死循环 |
-| **动态熔断表** | 支持 `受保护 YAML 静态基线 ∩ DB 动态熔断表` 单调收紧 | 无 DB 动态熔断表，兜底依赖网关日预算上限与人工收紧主干 YAML |
-| **审批恢复** | 飞书回调写库（异步拉起 `REVIEW_FIX` Worker 属后续迭代，详见 `ESCALATION_PROTOCOL.md`） | `github-pr` 原生 Review / Check Run / `workflow_dispatch confirm-l2` |
+| **Persistence dependency** | Node `22.5+` built-in `node:sqlite` (WAL + lazy-loaded) | **Zero SQLite dependency** (runs on Node `>= 20.11.0`) |
+| **Cross-round memory & anti-looping** | DB persists `local_fix_rounds` / `review_fix_rounds` / path locks | Effective diffs `≤ 20,000` lines receive full review (naturally preventing incremental bypass); larger diffs are blocked directly. Uses real GitHub REST API (`[sig:<filesSig>]`, `app.id === 15368`, max 10 commit lookups, `x-ratelimit-remaining >= 100`) to count failed rounds and prevent infinite loops |
+| **Dynamic circuit-breaker table** | Supports monotonic tightening via `protected YAML static baseline ∩ DB dynamic breaker table` | No DB dynamic breaker table; fallback relies on gateway daily budget caps and manual tightening of base-branch YAML |
+| **Approval resumption** | Feishu callbacks write to DB (async `REVIEW_FIX` worker spawning is a follow-up iteration; see `ESCALATION_PROTOCOL.md`) | `github-pr` native Review / Check Run / `workflow_dispatch confirm-l2` |
 
-> 注：无状态模式下“按 `1,500` 行阈值切分全量 vs 不可变 Check Run 签名增量快照”为后续可选优化（规划），**未在 `v0.1.0` 实现**。
+> Note: In stateless mode, splitting full review vs. immutable Check Run signed incremental snapshots at a `1,500`-line threshold is a planned optional optimization and is **not implemented in `v0.1.0`**.
 
 ---
 
-## 4. 端到端持久化状态机
+## 4. End-to-End Persistent State Machine
 
 ```mermaid
 stateDiagram-v2
-    [*] --> INTAKE: 事件触发
-    INTAKE --> QUEUED: 准入与鉴权通过
-    INTAKE --> REJECTED: 鉴权失败 / 路径锁冲突 / 禁入规则
+    [*] --> INTAKE: Event triggered
+    INTAKE --> QUEUED: Admission & auth passed
+    INTAKE --> REJECTED: Auth failed / path lock conflict / deny rule
 
-    QUEUED --> SANDBOX_CODING: 获取 TTL 路径锁 + 独立克隆 (no-hardlinks)
-    SANDBOX_CODING --> HOST_AUDIT: 退出码 0
-    SANDBOX_CODING --> SANDBOX_CODING: 退出码 40 (退避重试 ≤ 2)
-    SANDBOX_CODING --> LOCAL_FIX: 退出码 10 (自愈轮次 ≤ 3)
-    SANDBOX_CODING --> ESCALATED: 退出码 20/30/未分类 或 预算/重试耗尽
+    QUEUED --> SANDBOX_CODING: Acquire TTL path lock + isolated clone (no-hardlinks)
+    SANDBOX_CODING --> HOST_AUDIT: Exit code 0
+    SANDBOX_CODING --> SANDBOX_CODING: Exit code 40 (backoff retry <= 2)
+    SANDBOX_CODING --> LOCAL_FIX: Exit code 10 (self-heal rounds <= 3)
+    SANDBOX_CODING --> ESCALATED: Exit code 20/30/unclassified or budget/retry exhausted
 
-    HOST_AUDIT --> LOCAL_FIX: 独立 verify 失败 (自愈轮次 ≤ 3)
-    HOST_AUDIT --> ESCALATED: 越权路径 / 密钥 / 防作弊 / 空 Diff / 历史改写
-    HOST_AUDIT --> DUAL_REVIEW: 独立校验通过并重评风险
+    HOST_AUDIT --> LOCAL_FIX: Independent verify failed (self-heal rounds <= 3)
+    HOST_AUDIT --> ESCALATED: Forbidden path / secret / anti-tamper / empty diff / history rewrite
+    HOST_AUDIT --> DUAL_REVIEW: Independent check passed & risk re-evaluated
 
-    LOCAL_FIX --> SANDBOX_CODING: 回灌脱敏失败日志摘要
+    LOCAL_FIX --> SANDBOX_CODING: Feed back redacted failure log summary
 
-    DUAL_REVIEW --> REVIEW_FIX: 阻断项未清零 (整改轮次 ≤ 3)
-    DUAL_REVIEW --> ESCALATED: 整改预算耗尽 / 超大 Diff / 工具异常
-    DUAL_REVIEW --> HUMAN_GATE: 需人工审批 (非 L0 / 非可信 / l0_auto_merge 未启用)
-    DUAL_REVIEW --> MERGE_QUEUE: L0 + 可信 + 非空 Diff + 无受保护路径 + 无未豁免阻断 + l0_auto_merge=enforce
+    DUAL_REVIEW --> REVIEW_FIX: Blockers not cleared (remediation rounds <= 3)
+    DUAL_REVIEW --> ESCALATED: Remediation budget exhausted / oversized diff / tool error
+    DUAL_REVIEW --> HUMAN_GATE: Human approval needed (non-L0 / untrusted / l0_auto_merge off)
+    DUAL_REVIEW --> MERGE_QUEUE: L0 + trusted + non-empty diff + no protected paths + no unwaived blockers + l0_auto_merge=enforce
 
-    REVIEW_FIX --> SANDBOX_CODING: 回灌结构化阻断项
+    REVIEW_FIX --> SANDBOX_CODING: Feed back structured blocking findings
 
-    HUMAN_GATE --> MERGE_QUEUE: 人类批准 (绑定最新 head_sha 且角色齐备)
-    HUMAN_GATE --> HOST_AUDIT: 新 Commit 推入 (旧审批作废重评)
-    HUMAN_GATE --> REVIEW_FIX: 人类要求返工
-    HUMAN_GATE --> CLOSED: 人类接管 / 关闭 PR
+    HUMAN_GATE --> MERGE_QUEUE: Human approved (bound to latest head_sha & required roles)
+    HUMAN_GATE --> HOST_AUDIT: New commit pushed (prior approval invalidated, re-evaluate)
+    HUMAN_GATE --> REVIEW_FIX: Human requests rework
+    HUMAN_GATE --> CLOSED: Human takeover / PR closed
 
-    MERGE_QUEUE --> REVIEW_FIX: 冲突 / 预合并 CI 失败 (作废旧审批，计入 review_fix_rounds)
-    MERGE_QUEUE --> STAGING_DEPLOY: 合并入主干 (建立 head_sha → merge_commit_sha → artifact_digest 绑定)
+    MERGE_QUEUE --> REVIEW_FIX: Conflict / pre-merge CI failure (invalidates approval, counts toward review_fix_rounds)
+    MERGE_QUEUE --> STAGING_DEPLOY: Merged to main (bind head_sha -> merge_commit_sha -> artifact_digest)
 
-    STAGING_DEPLOY --> SMOKE_CHECK: 部署成功
-    STAGING_DEPLOY --> STAGING_FAILED: 部署本身异常
-    SMOKE_CHECK --> PROD_APPROVAL: 探活通过 (MVP 统一人工确认生产)
-    SMOKE_CHECK --> STAGING_FAILED: Staging 探活失败
+    STAGING_DEPLOY --> SMOKE_CHECK: Deploy succeeded
+    STAGING_DEPLOY --> STAGING_FAILED: Deploy itself failed
+    SMOKE_CHECK --> PROD_APPROVAL: Probe passed (MVP requires manual Prod confirmation)
+    SMOKE_CHECK --> STAGING_FAILED: Staging probe failed
 
-    PROD_APPROVAL --> PROD_DEPLOY: 满足角色确认放行生产
-    PROD_APPROVAL --> CLOSED: 拒绝 / 取消发布 (超时仅升级提醒)
+    PROD_APPROVAL --> PROD_DEPLOY: Required roles confirm Prod release
+    PROD_APPROVAL --> CLOSED: Rejected / release canceled (timeout only escalates reminder)
 
-    PROD_DEPLOY --> PROD_VERIFY: 部署成功
-    PROD_DEPLOY --> ROLLED_BACK: 部署异常且有稳定回滚锚点
-    PROD_DEPLOY --> ESCALATED: 部署异常且无锚点 (P0 人工 revert)
+    PROD_DEPLOY --> PROD_VERIFY: Deploy succeeded
+    PROD_DEPLOY --> ROLLED_BACK: Deploy failed with stable rollback anchor
+    PROD_DEPLOY --> ESCALATED: Deploy failed without anchor (P0 manual revert)
 
-    PROD_VERIFY --> ROLLED_BACK: 持续探活异常 → 回滚上版 Artifact
-    PROD_VERIFY --> ESCALATED: 无回滚锚点或回滚本身失败 (P0 急呼)
-    PROD_VERIFY --> COMPLETED: 观测窗口稳定通过
+    PROD_VERIFY --> ROLLED_BACK: Sustained probe failure -> roll back previous Artifact
+    PROD_VERIFY --> ESCALATED: No rollback anchor or rollback itself failed (P0 page)
+    PROD_VERIFY --> COMPLETED: Observation window passed stably
 
     STAGING_FAILED --> [*]
-    ROLLED_BACK --> ESCALATED: 建事故 Issue + Eval 候选 + 规则草案 PR
-    ESCALATED --> REVIEW_FIX: 人工核准返工 (鉴权)
-    ESCALATED --> CLOSED: 人工接管 / 关闭 (鉴权)
+    ROLLED_BACK --> ESCALATED: Create incident Issue + Eval candidate + rule draft PR
+    ESCALATED --> REVIEW_FIX: Human-authorized rework (authenticated)
+    ESCALATED --> CLOSED: Human takeover / close (authenticated)
     COMPLETED --> [*]
     REJECTED --> [*]
     CLOSED --> [*]
 ```
 
-### 4.1 关键状态机约定与硬约束
+### 4.1 Key State-Machine Conventions & Hard Constraints
 
-1. **阶段预算解耦与精确语义**：
-   * `infra_retry_budget`（默认 2 次，退避 `[10s, 30s]`）：仅用于退出码 `40` 的网络/网关瞬时故障；
-   * `local_verify_budget`（`max = 3`）：精确允许 **3 轮额外 `LOCAL_FIX`**（含首次执行共 4 次）；
-   * `review_remediate_budget`（`max = 3`）：精确允许 **3 轮额外 `REVIEW_FIX`**（含首次执行共 4 次）；
-   * `total_cost_budget_usd`（按初始等级如 L0=$2 / L1=$5 / L2=$10）：**CLI 参数（如 `--max-budget-usd`）并非全适配器原生支持，硬上限由模型网关真实账本 + 宿主机轮次间熔断兜底**。
-2. **动态风险升级不扩容预算**：若 `HOST_AUDIT` 重评后风险等级上调，任务总费用与轮次预算保持不变（不自动扩容），但审批人数与安全门禁立即按更高等级执行。
-3. **`ESCALATED` 严禁越权放行**：虽然人类（经角色鉴权）可从 `ESCALATED` 发起 `REQUEST_REWORK`、`TAKE_OVER`、`CLOSE_PR`，但状态机**严禁**将 `ESCALATED` 直接流向 `MERGE_QUEUE` 或 `PROD_DEPLOY`；且当前版本尚未实现 `DISMISS_ALERT` 豁免回流（需修代码或人工接管闭环）。
-4. **并发取代现状**：`HUMAN_GATE` 推入新 Commit 会按 SHA 绑定作废旧审批；运行中任务在编排器侧通过 TTL 路径锁直接 `REJECTED` 拒绝并发（自动杀旧容器转 `SUPERSEDED` 为后续规划），CI 侧通过 GitHub Actions `concurrency` 取消旧 Run。
-5. **区分 `STAGING_FAILED` 与生产 `ROLLED_BACK`**：Staging 失败属于防线正常生效，不计入生产回滚率、不触发熔断器。
-6. **升级触发器完整枚举（11 项）**：`APPROVAL_REQUIRED`、`STAGE_CONFIRM_REQUIRED`、`AGENT_REQUESTED_HUMAN`、`AUTO_REMEDIATE_EXHAUSTED`、`BUDGET_EXCEEDED`、`FORBIDDEN_PATH_TOUCHED`、`TEST_TAMPERING_DETECTED`、`SECRET_LEAK_DETECTED`、`INFRA_FAILURE`、`CANARY_ROLLBACK_TRIGGERED`、`CIRCUIT_BREAKER_TRIPPED`。
-7. **不可变三元绑定链**：经 Squash Merge / Merge Queue 合入主干后，显式记录 `PR head_sha → merge_commit_sha → artifact_digest`，保证生产审批与回滚可追溯。
-8. **单调熔断原则**：`有效门禁等级 = min_strictness(受保护 YAML 静态基线, DB 动态熔断表)`，运行时仅允许向更严方向收紧；人工解除熔断必须写入 `audit_events`。
+1. **Decoupled phase budgets and exact semantics**:
+   * `infra_retry_budget` (default 2 retries, backoff `[10s, 30s]`): applies only to exit code `40` transient network/gateway failures;
+   * `local_verify_budget` (`max = 3`): permits exactly **3 additional `LOCAL_FIX` rounds** (4 total attempts including the initial run);
+   * `review_remediate_budget` (`max = 3`): permits exactly **3 additional `REVIEW_FIX` rounds** (4 total attempts including the initial run);
+   * `total_cost_budget_usd` (keyed by initial tier, e.g., L0=$2 / L1=$5 / L2=$10): **CLI flags such as `--max-budget-usd` are not natively supported by every adapter; the hard cap is enforced by the real model-gateway ledger plus host-side inter-round circuit breaking**.
+2. **Dynamic risk escalation does not expand budgets**: If `HOST_AUDIT` re-evaluates risk to a higher tier, total cost and round budgets remain unchanged (no automatic expansion), while approval count and security gates immediately enforce the higher tier.
+3. **No unauthorized release from `ESCALATED`**: Authenticated humans may issue `REQUEST_REWORK`, `TAKE_OVER`, or `CLOSE_PR` from `ESCALATED`, but the state machine **strictly forbids** transitioning `ESCALATED` directly into `MERGE_QUEUE` or `PROD_DEPLOY`. The current version does not yet implement `DISMISS_ALERT` waiver reentry (issues must be resolved via code fix or human takeover).
+4. **Concurrency superseding status**: Pushing a new commit in `HUMAN_GATE` invalidates prior approvals via SHA binding. For running tasks, the orchestrator rejects concurrent requests directly with `REJECTED` via TTL path locks (auto-killing the old container and transitioning to `SUPERSEDED` is planned for later); CI cancels stale runs via GitHub Actions `concurrency`.
+5. **Distinguishing `STAGING_FAILED` from production `ROLLED_BACK`**: Staging failure means the safety net worked as intended — it does not count toward the production rollback rate and does not trip circuit breakers.
+6. **Complete escalation trigger enum (11 items)**: `APPROVAL_REQUIRED`, `STAGE_CONFIRM_REQUIRED`, `AGENT_REQUESTED_HUMAN`, `AUTO_REMEDIATE_EXHAUSTED`, `BUDGET_EXCEEDED`, `FORBIDDEN_PATH_TOUCHED`, `TEST_TAMPERING_DETECTED`, `SECRET_LEAK_DETECTED`, `INFRA_FAILURE`, `CANARY_ROLLBACK_TRIGGERED`, `CIRCUIT_BREAKER_TRIPPED`.
+7. **Immutable triple-binding chain**: After landing on the main branch via Squash Merge / Merge Queue, the system explicitly records `PR head_sha → merge_commit_sha → artifact_digest`, keeping production approvals and rollbacks traceable.
+8. **Monotonic circuit-breaker principle**: `effective gate level = min_strictness(protected YAML static baseline, DB dynamic breaker table)`. At runtime, levels may only tighten; manual reset of a breaker must be recorded in `audit_events`.
 
 ---
 
-## 5. 多 Preset、5 层配置与审批降级体系
+## 5. Multi-Preset, 5-Layer Configuration & Approval Degradation
 
-### 5.1 三套环境预设（`presets/`）
+### 5.1 Three Environment Presets (`presets/`)
 
-| 预设名称 | 运行器 | 默认审批通道（`HitlProvider`） | `model_policy.mode` | 适用场景 |
+| Preset | Runner | Default Approval Channel (`HitlProvider`) | `model_policy.mode` | Target Scenario |
 | :--- | :--- | :--- | :--- | :--- |
-| **`public-cloud`（默认）** | GitHub Hosted `ubuntu-latest` | `github-pr`（零外部设施） | `endpoint_and_prefix` | 标准开源 / 公有云仓库 |
-| **`local-solo`** | 本机 Docker / Podman | `github-pr` | `loopback_only` | 个人本地 Ollama / oMLX / vLLM |
-| **`airgapped-enterprise`** | Self-Hosted Runner + Squid | `feishu`（双向卡片回调） | `strict_id`（强制不出境） | 企业内网高合规环境 |
+| **`public-cloud` (default)** | GitHub Hosted `ubuntu-latest` | `github-pr` (zero external infra) | `endpoint_and_prefix` | Standard open-source / public-cloud repos |
+| **`local-solo`** | Local Docker / Podman | `github-pr` | `loopback_only` | Personal local Ollama / oMLX / vLLM |
+| **`airgapped-enterprise`** | Self-Hosted Runner + Squid | `feishu` (interactive card callbacks) | `strict_id` (no cross-border enforced) | Enterprise intranet high-compliance environments |
 
-### 5.2 正交 5 层配置与单调不可降级合并
+### 5.2 Orthogonal 5-Layer Configuration & Monotonic Non-Downgradable Merge
 
-配置按以下优先级叠加，**下层只允许收紧、严禁放宽 Preset 底线（Floor）**，由 `merge-policy.ts` 单调合并算子与 `policy-diff-guard.ts` 强制守门：
+Configuration layers stack in the order below. **Lower layers may only tighten and must never relax the Preset floor**, enforced by the monotonic merge operator in `merge-policy.ts` and `policy-diff-guard.ts`:
 
-1. 内置代码硬不变量（Layer 0，不可配置关闭）；
-2. Preset 基线底线（`presets/*.yaml`）；
-3. 仓级受保护策略（`policies/risk-policy.yaml`、`security-policy.yaml`、`reliability-checklist.yaml`）；
-4. 仓级运行配置（`.reddragon/config.yaml`、`approvers.yaml`、`toolchain.yaml`）；
-5. 运行时环境变量 / CLI 显式覆写（受单调底线约束，且动态熔断表只可降严）。
+1. Built-in code hard invariants (Layer 0, cannot be disabled);
+2. Preset baseline floor (`presets/*.yaml`);
+3. Repo-level protected policies (`policies/risk-policy.yaml`, `security-policy.yaml`, `reliability-checklist.yaml`);
+4. Repo-level runtime config (`.reddragon/config.yaml`, `approvers.yaml`, `toolchain.yaml`);
+5. Runtime environment variables / explicit CLI overrides (constrained by the monotonic floor; the dynamic breaker table can only tighten).
 
-### 5.3 小团队与 Solo 审批（`ApproversConfig` `mode: solo`）
+### 5.3 Small-Team & Solo Approvals (`ApproversConfig` `mode: solo`)
 
-个人账号或无 Org Team 的小团队无法满足“L2 双人异角色审批”，因此提供 `mode: solo` 双方案：
-* **方案 A**：Bot 账号提交 PR + 维护者通过 GitHub 原生 Approve 完成审批；
-* **方案 B**：分支保护允许 0 审批（非自我审查限制）+ 维护者显式触发 `workflow_dispatch confirm-l2` 写入不可变 `reddragon/l2-approval` Check Run。
+Personal accounts or small teams without Org Teams cannot satisfy "two distinct-role human approvals for L2," so `mode: solo` offers two options:
+* **Option A**: A bot account opens the PR, and the maintainer completes approval via GitHub native Approve;
+* **Option B**: Branch protection permits 0 approvals (avoiding the self-review restriction), and the maintainer explicitly triggers `workflow_dispatch confirm-l2` to write an immutable `reddragon/l2-approval` Check Run.
 
-### 5.4 “裁决权与 UI 回写分离”（HTTP 403 只读降级）
+### 5.4 Separating Verdict Authority from UI Writeback (HTTP 403 Read-Only Degradation)
 
-针对 Fork PR、Dependabot PR 与只读 Token，分支保护**必须绑定 Workflow Job 名称**。门禁最终裁决仅依赖 Job 退出码与 `GITHUB_STEP_SUMMARY`；当 GitHub API 回写 Check Run/Comment 遇到 `HTTP 403` 时，仅记录降级告警，**严禁掩盖真实门禁结果或误挂**。
+For Fork PRs, Dependabot PRs, and read-only tokens, branch protection **must bind to the Workflow Job name**. Final gate verdicts depend solely on the job exit code and `GITHUB_STEP_SUMMARY`. When GitHub API Check Run/Comment writebacks receive `HTTP 403`, the system logs only a degradation warning and **must never mask or falsely fail the true gate result**.
 
-### 5.5 双套退出码命名空间
+### 5.5 Dual Exit-Code Namespaces
 
-| 退出码 | 沙箱适配器（`harness/adapters/`） | CI 门禁入口（`ci-entry.ts` / `github-pr`） |
+| Exit Code | Sandbox Adapters (`harness/adapters/`) | CI Gate Entrypoint (`ci-entry.ts` / `github-pr`) |
 | :---: | :--- | :--- |
-| `0` | 执行完成且容器内自检通过 | 门禁通过 |
-| `10` | 代码已变更但容器内自检失败（转 `LOCAL_FIX`） | 确定性检查阻断（密钥/禁改路径/防作弊/SAST 等） |
-| `11` | — | 双轨 AI 评审阻断 |
-| `12` | — | 等待人工审批 / L2 确认 |
-| `13` | — | 超大 Diff 阻断（`DIFF_TOO_LARGE_FOR_AUTO_REVIEW`） |
-| `20` | Agent 主动请求人类决策 | — |
-| `30` | 超时、超轮次或超费用预算 | — |
-| `40` | 基础设施/网络/API 瞬时故障（可退避重试） | 基础设施 / 工具执行异常（Fail-Closed） |
+| `0` | Execution finished and in-container self-check passed | Gate passed |
+| `10` | Code changed but in-container self-check failed (route to `LOCAL_FIX`) | Deterministic check blocked (secret / forbidden path / anti-tamper / SAST, etc.) |
+| `11` | — | Dual-track AI review blocked |
+| `12` | — | Waiting for human approval / L2 confirmation |
+| `13` | — | Oversized diff blocked (`DIFF_TOO_LARGE_FOR_AUTO_REVIEW`) |
+| `20` | Agent explicitly requested human decision | — |
+| `30` | Timeout, round limit, or cost budget exceeded | — |
+| `40` | Transient infra / network / API failure (backoff-retryable) | Infrastructure / tool execution failure (Fail-Closed) |
 
 ---
 
-## 6. 核心工程规范索引（`doc/specs/`）
+## 6. Core Engineering Specs Index (`doc/specs/`)
 
-| 规范文档 | 核心下沉内容 |
+| Spec Document | Core Scope |
 | :--- | :--- |
-| [HARNESS_SPEC.md](../specs/HARNESS_SPEC.md) | 沙箱挂载布局、`git clone --no-hardlinks`、`safeGit` 安全参数、`artifacts/` `lstat`/大小上限/脱敏、适配器退出码与退避 Jitter/`Retry-After`、LLM 网关契约、SQLite WAL/升级 PG 触发线、GC 与归档生命周期、镜像清单 |
-| [RISK_POLICY.md](../specs/RISK_POLICY.md) | L0/L1/L2 风险矩阵、可信作者、双层防作弊、`model_policy.mode` 异构厂商校验、`mode: solo` 双方案、Layer 0 硬不变量与三态开关 |
-| [SECURITY_GATE.md](../specs/SECURITY_GATE.md) | 确定性扫描归并 Schema、三区物理隔离（`reusable-gate.yml`）、Fork/Prompt Injection 防护、两层合规模型、超大 Diff 阻断、403 只读降级、LLM 网关抽象与脱敏 |
-| [ESCALATION_PROTOCOL.md](../specs/ESCALATION_PROTOCOL.md) | `HitlProvider` 接口、11 项升级触发器、飞书卡片与 `X-Lark-Signature` 回调（含 `DISMISS_ALERT`/`Encrypt Key` 未实现警告与异步 Worker 边界）、持久化最小 Schema、SLA |
-| [RELEASE_PLAYBOOK.md](../specs/RELEASE_PLAYBOOK.md) | Merge Queue 与免费私有仓降级配置、`ArtifactReleaseController`、MVP `staging_auto_prod_manual`、三元 SHA/Artifact 绑定链、`STAGING_FAILED` 与生产 `ROLLED_BACK` 区分、回滚后自进化 |
-| [METRICS_GUARDRAILS.md](../specs/METRICS_GUARDRAILS.md) | 双边账本、评审收敛度、冷启动 Eval（14 样本）与 `evals/pending/` 脱敏门禁、静态 YAML ∩ DB 动态熔断表、中英文指令静态检查、人类共享上下文 |
+| [HARNESS_SPEC.md](../specs/HARNESS_SPEC.md) | Sandbox mount layout, `git clone --no-hardlinks`, `safeGit` hardened flags, `artifacts/` `lstat`/size caps/redaction, adapter exit codes and backoff jitter/`Retry-After`, LLM gateway contract, SQLite WAL / PostgreSQL escalation thresholds, GC and archive lifecycle, image manifest |
+| [RISK_POLICY.md](../specs/RISK_POLICY.md) | L0/L1/L2 risk matrix, trusted authors, two-layer anti-tamper checks, `model_policy.mode` heterogeneous-vendor verification, `mode: solo` dual options, Layer 0 hard invariants and tri-state toggles |
+| [SECURITY_GATE.md](../specs/SECURITY_GATE.md) | Deterministic scan merge schema, three-zone physical isolation (`reusable-gate.yml`), Fork/Prompt Injection defenses, two-layer compliance model, oversized-diff blocking, 403 read-only degradation, LLM gateway abstraction and redaction |
+| [ESCALATION_PROTOCOL.md](../specs/ESCALATION_PROTOCOL.md) | `HitlProvider` interface, 11 escalation triggers, Feishu cards and `X-Lark-Signature` callbacks (including `DISMISS_ALERT`/`Encrypt Key` unimplemented caveats and async worker boundaries), minimal persistence schema, SLAs |
+| [RELEASE_PLAYBOOK.md](../specs/RELEASE_PLAYBOOK.md) | Merge Queue and free private-repo fallback config, `ArtifactReleaseController`, MVP `staging_auto_prod_manual`, triple SHA/Artifact binding chain, `STAGING_FAILED` vs. production `ROLLED_BACK`, post-rollback self-evolution |
+| [METRICS_GUARDRAILS.md](../specs/METRICS_GUARDRAILS.md) | Dual-sided ledger, review convergence, cold-start Eval (14 samples) and `evals/pending/` sanitization gate, static YAML ∩ DB dynamic breaker table, bilingual instruction static checks, shared human context |
 
 ---
 
-## 7. 仓库结构与开源分发形态
+## 7. Repository Layout & Open-Source Distribution
 
-### 7.1 仓库结构（仅列二级目录与职责）
+### 7.1 Repository Layout (Top Two Levels & Responsibilities)
 
 ```text
 reddragon/
-├── AGENTS.md / REVIEW.md / CODEOWNERS   # 精简指令源与受保护路径所有权
+├── AGENTS.md / REVIEW.md / CODEOWNERS   # Concise instruction sources & protected-path ownership
 ├── LICENSE / SECURITY.md / CONTRIBUTING.md / README.md / README.en.md
-├── .github/workflows/                   # 双工作区门禁、reusable-gate 三区工作流、镜像发布与定时审计
-├── presets/                             # 3 套环境预设（public-cloud / local-solo / airgapped-enterprise）
-├── policies/                            # risk / security / reliability 策略与 semgrep/baseline.yml 离线规则
-├── harness/                             # adapters/、prompt-audit/、sandbox/（base/gate/go/node/python）
-├── skills/verify/                       # 受保护端到端自检脚本
-├── evals/                               # tuning/（8）、holdout/（6）、pending/（冷启动冒烟基线）
-├── scripts/                             # pilot-run.sh、bundle-assets.mjs
-├── doc/                                 # design/（总案）、specs/（6 份规范）、references/（外链与提炼）
-└── orchestrator/                        # TypeScript 编排器与 @yqg-agent/reddragon CLI
+├── .github/workflows/                   # Dual-workspace gate, reusable-gate 3-zone workflow, image release & scheduled audits
+├── presets/                             # 3 environment presets (public-cloud / local-solo / airgapped-enterprise)
+├── policies/                            # risk / security / reliability policies & semgrep/baseline.yml offline rules
+├── harness/                             # adapters/, prompt-audit/, sandbox/ (base/gate/go/node/python)
+├── skills/verify/                       # Protected end-to-end verification scripts
+├── evals/                               # tuning/ (8), holdout/ (6), pending/ (cold-start smoke baseline)
+├── scripts/                             # pilot-run.sh, bundle-assets.mjs
+├── doc/                                 # design/ (master doc), specs/ (6 specs), references/ (external links & digests)
+└── orchestrator/                        # TypeScript orchestrator & @yqg-agent/reddragon CLI
     ├── src/                             # config / detector / policy / runner / reviewers / hitl / release / store / entries
-    └── tests/                           # 基于内置 node:test 的单元与红队回归测试
+    └── tests/                           # Unit & red-team regression tests built on node:test
 ```
 
-> JVM / .NET / Rust 沙箱镜像、OPA 规则引擎、飞书 `DISMISS_ALERT`/`Encrypt Key` 解密及异步 Worker 恢复为后续迭代规划。
+> JVM / .NET / Rust sandbox images, the OPA rule engine, Feishu `DISMISS_ALERT` / `Encrypt Key` decryption, and async worker resumption are planned for follow-up iterations.
 
-### 7.2 开源分发与零原生依赖约束
+### 7.2 Open-Source Distribution & Zero Native-Dependency Constraint
 
-* **CLI 分发**：`npx @yqg-agent/reddragon`（`init | doctor | gate | confirm-l2 | dispatch`）。
-* **不可变门禁镜像**：`Dockerfile.gate` 构建并强制通过 `@sha256:<digest>` 引用。
-* **确定性资产定位**：`orchestrator/src/assets.ts` 按三级优先级定位随包资产，**严禁依赖 `process.cwd()`**。
-* **零原生依赖原则**：坚持 Node 内置 `node:test` 与懒加载 `node:sqlite`（无状态命令需 Node `>= 20.11.0`，持久态命令需 `>= 22.5.0`），**禁止引入 `vitest` / `better-sqlite3` 等原生或重型依赖**。
-
----
-
-## 8. `v0.1.0` 已交付基线与业务仓启用路线
-
-### 8.1 已交付能力基线（`ee54312`）
-
-* 三套 Preset、正交 5 层配置、单调合并算子与 `Policy Diff Guard`；
-* `Toolchain Detector`（Node/Python/Go/JVM/.NET/Rust 探测）与 5 个沙箱 Dockerfile（`base/gate/go/node/python`；JVM/.NET/Rust 为 `v0.2.0` 规划）；
-* `safeGit` 隔离与三点 Diff、防作弊双层检查、超大 Diff 阻断、离线 Semgrep + Gitleaks Fail-Closed；
-* `HitlProvider`（零设施 `github-pr` 默认实现含 `mode: solo` / 403 降级 / 真实 REST API 防死循环，及 `feishu` 双向卡片回调）；
-* `reusable-gate.yml` 三区物理隔离、`@yqg-agent/reddragon` CLI 与 `ArtifactReleaseController`；
-* 14 个公开脱敏 Eval 冷启动样本（8 调优 + 6 盲测）及 69+ 单元/红队测试。
-
-### 8.2 外部发版收尾与业务仓渐进启用路线
-
-1. **发版收尾**：`main` Branch Protection、`ghcr.io/yqg-agent/reddragon-gate@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774`（`0.1.0-rc.2`，`linux/amd64`，Public）及干净测试仓 4 场景端到端联调（同仓 / 滞后 Fork / 403 只读降级 / 独立 `reusable-confirm-l2.yml`）已全部通过；剩余待完成：发布 `@yqg-agent/reddragon@0.1.0`（`npm login` 后发包）并打 `v0.1.0` Tag。
-2. **业务仓第 1–2 周（`observe` 观察期）**：运行 `init --preset <preset>` 与 `doctor`；软门禁默认 `observe` 记录真实命中与误报。**注意：执行红队拦截验收时须显式切换 `anti_tamper` 等至 `enforce`。**
-3. **业务仓受控启用期**：按误报率达标情况将 `anti_tamper` / `reliability_checklist` / `ai_bug_review` 切至 `enforce`，保持 L0 需人工审核与 `staging_auto_prod_manual`。
-4. **评估 L0 自动合入期**：仅在有完整回滚与监控记录、且 Eval 盲测集扩充至 ≥ 30 样本达标后，对可信作者 L0 启用 `l0_auto_merge: enforce`。
+* **CLI distribution**: `npx @yqg-agent/reddragon` (`init | doctor | gate | confirm-l2 | dispatch`).
+* **Immutable gate image**: Built from `Dockerfile.gate` and mandatorily referenced via `@sha256:<digest>`.
+* **Deterministic asset resolution**: `orchestrator/src/assets.ts` locates bundled assets via a three-tier priority order and **must never depend on `process.cwd()`**.
+* **Zero native dependencies**: Sticks to Node's built-in `node:test` and lazy-loaded `node:sqlite` (stateless commands require Node `>= 20.11.0`; persistent commands require `>= 22.5.0`); introducing native or heavy dependencies such as `vitest` or `better-sqlite3` is **forbidden**.
 
 ---
 
-## 9. 文档演进记录
+## 8. `v0.1.0` Delivered Baseline & Adoption Roadmap
 
-* **`v0.1.0`（当前）**：对齐仓库 `ee54312` 与多 Preset 开源架构；补齐 Layer 0 硬不变量、两层合规模型、有状态/无状态双模边界、`mode: solo`、403 只读降级、双套退出码表与零原生依赖约束；修正状态机缺口并统一下沉细则至 `doc/specs/`。
+### 8.1 Delivered Capability Baseline (`ee54312`)
+
+* Three Presets, orthogonal 5-layer configuration, monotonic merge operator, and `Policy Diff Guard`;
+* `Toolchain Detector` (Node/Python/Go/JVM/.NET/Rust detection) and 5 sandbox Dockerfiles (`base/gate/go/node/python`; JVM/.NET/Rust planned for `v0.2.0`);
+* `safeGit` isolation and 3-dot diff, two-layer anti-tamper checks, oversized-diff blocking, offline Semgrep + Gitleaks Fail-Closed;
+* `HitlProvider` (zero-infra default `github-pr` including `mode: solo` / 403 degradation / real REST API anti-looping, plus `feishu` interactive card callbacks);
+* `reusable-gate.yml` three-zone physical isolation, `@yqg-agent/reddragon` CLI, and `ArtifactReleaseController`;
+* 14 public sanitized cold-start Eval samples (8 tuning + 6 holdout) and 69+ unit/red-team tests.
+
+### 8.2 Release Wrap-Up & Progressive Repository Rollout
+
+1. **Release wrap-up**: `main` Branch Protection, `ghcr.io/yqg-agent/reddragon-gate@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774` (`0.1.0-rc.2`, `linux/amd64`, Public), and 4-scenario clean-repo E2E validation (same-repo / stale fork / 403 read-only degradation / standalone `reusable-confirm-l2.yml`) have all passed. Remaining tasks: publish `@yqg-agent/reddragon@0.1.0` (after `npm login`) and create the `v0.1.0` tag.
+2. **Weeks 1–2 (`observe` period)**: Run `init --preset <preset>` and `doctor`; soft gates default to `observe` to log real hits and false positives. **Note: red-team blocking acceptance tests must explicitly switch `anti_tamper` and related gates to `enforce`.**
+3. **Controlled enforcement phase**: Once false-positive rates meet target, promote `anti_tamper` / `reliability_checklist` / `ai_bug_review` to `enforce`, while keeping human review for L0 and `staging_auto_prod_manual`.
+4. **L0 auto-merge evaluation phase**: Enable `l0_auto_merge: enforce` for trusted-author L0 changes only after complete rollback/monitoring history exists and the Eval holdout set has expanded to ≥ 30 qualifying samples.
+
+---
+
+## 9. Document Revision History
+
+* **`v0.1.0` (current)**: Aligned with repository commit `ee54312` and multi-Preset open-source architecture; added Layer 0 hard invariants, the two-layer compliance model, stateful/stateless dual-mode boundaries, `mode: solo`, 403 read-only degradation, dual exit-code tables, and zero native-dependency constraints; fixed state-machine gaps and consolidated implementation details into `doc/specs/`.
