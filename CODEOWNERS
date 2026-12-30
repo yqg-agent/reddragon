@@ -1,17 +1,17 @@
-# RedDragon 受保护路径所有权（yqg-agent 为个人账号，暂无 Org Team，先指定两名协作者）
-# 受保护策略、规则与指令单一事实源
+# RedDragon protected-path ownership (yqg-agent is a personal account without an Org Team yet; assign two collaborators)
+# Single source of truth for protected policies, rules, and instruction documents
 /AGENTS.md                   @Yqghlx @yqg-agent
 /REVIEW.md                   @Yqghlx @yqg-agent
 /CODEOWNERS                  @Yqghlx @yqg-agent
 /policies/                   @Yqghlx @yqg-agent
 /.reddragon/                 @Yqghlx @yqg-agent
 
-# CI 工作流与自动化门禁脚本（严禁 PR 自行放宽）
+# CI workflows and automated gate scripts (PRs must not relax these)
 /.github/workflows/          @Yqghlx @yqg-agent
 /harness/sandbox/            @Yqghlx @yqg-agent
 /harness/prompt-audit/       @Yqghlx @yqg-agent
 /skills/verify/              @Yqghlx @yqg-agent
 
-# 核心安全与权限逻辑
+# Core security and authorization logic
 /orchestrator/src/policy/    @Yqghlx @yqg-agent
 /orchestrator/src/hitl/      @Yqghlx @yqg-agent

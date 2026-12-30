@@ -1,23 +1,24 @@
-# RedDragon 仓库协作上下文
+# RedDragon Repository Context
 
-本项目是面向 `yqg-agent/reddragon` 的 Agent 无关全自动研发编排系统，目标是把安全边界与质量门禁下沉到环境、宿主机与受保护 CI 中。
+This project is an agent-agnostic autonomous R&D governance and verification control plane for `yqg-agent/reddragon`. It pushes security boundaries and quality gates down into the environment, host OS, and protected CI.
 
-## 核心架构约定
+## Core Architecture Conventions
 
-- 设计总案见 `doc/design/REDDRAGON_DESIGN.md`，六份工程规范位于 `doc/specs/`，机器可读策略位于 `policies/`。
-- 编排器位于 `orchestrator/`，使用 TypeScript（Node.js 22+）与内置 `node:sqlite`；代码注释、日志与文档统一使用简体中文。
-- 所有安全与裁决逻辑必须以受保护主干（`origin/main`）和宿主机 Git 命令输出为准，沙箱产出物默认不可信。
-- 策略与门禁改动默认遵循 `off -> observe -> enforce` 渐进切换。
+- Architecture design lives in `doc/design/REDDRAGON_DESIGN.md`, six engineering specs live in `doc/specs/` (paired with `*.zh-CN.md` companions), and machine-readable policies live in `policies/`.
+- The orchestrator lives in `orchestrator/`, built with TypeScript (Node.js 22+ for persistent commands) and built-in `node:sqlite`.
+- English is the primary language for code comments, logs, documentation, and default CLI/PR outputs. Optional Simplified Chinese runtime output is controlled via `REDDRAGON_LANG=zh-CN` using the lightweight zero-dependency dictionary in `orchestrator/src/i18n.ts`.
+- All security and verdict logic must rely on the protected base branch (`origin/main`) and host Git command output; sandbox artifacts are untrusted by default.
+- Policy and gate changes follow a progressive `off -> observe -> enforce` rollout.
 
-## 关键约束说明（强制执行由 CI / 宿主机负责）
+## Key Constraints (Enforced by CI and Host)
 
-- 策略文件、工作流、`CODEOWNERS`、`skills/verify/` 与 `harness/` 属于受保护路径，禁止由自动化任务自行修改。
-- 编码、评审与安全语义审计只使用白名单模型（私有化、境内合规或官方零数据留存 ZDR API），敏感仓可按需开启强制不出境；禁用 CLI 遥测外发。
-- 所有外部进程、网络调用和容器执行均须配置显式超时，避免状态机挂起或孤儿进程。
-- 测试失败时应修复根因，避免通过跳过标记、删减断言或降低覆盖率让检查变绿。
+- Policy files, workflows, `CODEOWNERS`, `skills/verify/`, and `harness/` are protected paths and must not be modified by automated tasks.
+- Coding, review, and security semantic auditing only use allowlisted models (self-hosted, compliant domestic, or official zero-data-retention ZDR APIs), with cross-border restrictions enabled per repo as needed; CLI telemetry must stay disabled.
+- All external processes, network calls, and container executions must configure explicit timeouts to prevent state-machine hangs or orphan processes.
+- Fix root causes when tests fail; do not skip tests, delete assertions, or lower coverage thresholds to make checks pass.
 
-## 常用验证命令
+## Common Verification Commands
 
-- 编排器类型检查：`cd orchestrator && npm run build`
-- 编排器单元测试：`cd orchestrator && npm test`
-- 指令文档静态检查：`node harness/prompt-audit/lint-agents.mjs AGENTS.md REVIEW.md`
+- Orchestrator typecheck: `cd orchestrator && npm run build`
+- Orchestrator unit tests: `cd orchestrator && npm test`
+- Instruction doc static audit: `node harness/prompt-audit/lint-agents.mjs AGENTS.md REVIEW.md`
