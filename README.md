@@ -64,7 +64,7 @@ cd orchestrator && npx tsx src/entries/dispatch.ts --repo-dir "$(cd .. && pwd)" 
 ## `v0.1.0` Release & Adoption Checklist
 
 * [x] Enabled Branch Protection on `main` via owner `@yqg-agent` (1 PR approval + stale review dismissal + CODEOWNERS + required `pr-gate` check + no force-push/delete)
-* [x] Published `Dockerfile.gate` to `ghcr.io/yqg-agent/reddragon-gate` (Public, linux/amd64 `0.1.0-rc.2`) and pinned immutable digest `@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774`
+* [x] Published `Dockerfile.gate` to `ghcr.io/yqg-agent/reddragon-gate` (Public, multi-arch `linux/amd64, linux/arm64` `0.1.0-rc.3`, SLSA attested) and pinned immutable digest `@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b`
 * [x] Verified 4 end-to-end scenarios on clean test repos (`Yqghlx/reddragon-e2e-smoke` + fork `yqg-agent/reddragon-e2e-smoke`): same-repo PR / stale external fork PR / read-only token 403 fallback / standalone `reusable-confirm-l2.yml`
 * [ ] Publish `@yqg-agent/reddragon@0.1.0` (recommended: publish `0.1.0-rc.1` first and verify same-repo / Fork / Dependabot / Solo scenarios)
 * [ ] Record a 60-second block → self-heal → heterogeneous review → approval loop GIF in a standalone public demo repo and embed it here

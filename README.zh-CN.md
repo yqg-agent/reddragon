@@ -64,7 +64,7 @@ cd orchestrator && npx tsx src/entries/dispatch.ts --repo-dir "$(cd .. && pwd)" 
 ## `v0.1.0` 正式发版与外部接入待办
 
 * [x] 使用仓库所有者 `@yqg-agent` 为 `main` 开启 Branch Protection（PR 1 人审批 + 作废旧审批 + CODEOWNERS + 必选 `pr-gate` 检查 + 禁强推/删除）
-* [x] 在 CI 推送 `Dockerfile.gate` 至 `ghcr.io/yqg-agent/reddragon-gate`（Public，linux/amd64 `0.1.0-rc.2`）并锁定不可变摘要 `@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774`
+* [x] 在 CI 推送 `Dockerfile.gate` 至 `ghcr.io/yqg-agent/reddragon-gate`（Public，多架构 `linux/amd64, linux/arm64` `0.1.0-rc.3`，已附 SLSA Provenance）并锁定不可变摘要 `@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b`
 * [x] 干净测试仓（`Yqghlx/reddragon-e2e-smoke` + Fork `yqg-agent/reddragon-e2e-smoke`）4 场景端到端联调全绿（同仓 PR / 滞后外部 Fork PR / 只读 Token 403 降级 / 独立 `reusable-confirm-l2.yml`）
 * [ ] 发布 `@yqg-agent/reddragon@0.1.0`（建议先发 `0.1.0-rc.1` 在干净测试仓验证同仓 / Fork / Dependabot / Solo 4 个场景）
 * [ ] 在独立公开 Demo 仓录制 60 秒拦截-自愈-异构评审-审批闭环 GIF 并嵌入本 README
