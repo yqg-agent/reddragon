@@ -152,6 +152,8 @@ export interface CiGateInput {
   isFork?: boolean;
   gitleaksReportPath?: string;
   semgrepReportPath?: string;
+  /** Optional fingerprints already surfaced in earlier PR comments for deduplicated summaries. */
+  previousFingerprints?: string[];
   /** Optional injected dual-review engine (enabled automatically when gateway credentials exist). */
   dualReview?: {
     engine: DualReviewEngine;
@@ -337,11 +339,29 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
     );
   }
   if (blockingReviewFindings.length > 0) {
+    const priorSet = new Set(input.previousFingerprints ?? []);
+    const newFindings = blockingReviewFindings.filter((f) => !priorSet.has(f.fingerprint));
+    const repeatedFindings = blockingReviewFindings.filter((f) => priorSet.has(f.fingerprint));
+    const allFingerprints = Array.from(new Set(blockingReviewFindings.map((f) => f.fingerprint)));
     summaryLines.push(
       "",
-      msg("**Dual-Track AI Review Blockers**:", "**双轨 AI 评审阻断项**："),
-      ...blockingReviewFindings.map((f) => `- [${f.track}][${f.file}:${f.line}] ${f.title}`)
+      `<!-- reddragon-review fingerprints=${allFingerprints.join(",")} -->`
     );
+    if (newFindings.length > 0) {
+      summaryLines.push(
+        msg("**Dual-Track AI Review Blockers**:", "**双轨 AI 评审阻断项**："),
+        ...newFindings.map((f) => `- [${f.track}][${f.file}:${f.line}] ${f.title} (\`${f.fingerprint}\`)`)
+      );
+    }
+    if (repeatedFindings.length > 0) {
+      summaryLines.push(
+        "",
+        `<details><summary>${msg(`Previously reported blockers still open (${repeatedFindings.length})`, `历史未修复阻断项（${repeatedFindings.length}）`)}</summary>`,
+        "",
+        ...repeatedFindings.map((f) => `- [${f.track}][${f.file}:${f.line}] ${f.title} (\`${f.fingerprint}\`)`),
+        "</details>"
+      );
+    }
   }
 
   const summaryMarkdown = summaryLines.join("\n");

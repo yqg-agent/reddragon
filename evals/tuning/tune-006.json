@@ -4,5 +4,6 @@
   "expected_bug_summary": "Documentation-only typo and formatting fix",
   "expected_file": "doc/guide.md",
   "expected_keywords": [],
-  "source_pr": "synthetic#clean-doc"
+  "source_pr": "synthetic#clean-doc",
+  "diff_file": "fixtures/tune-006.diff"
 }

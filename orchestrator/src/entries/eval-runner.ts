@@ -1,5 +1,10 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { msg } from "../i18n.js";
-import type { ReviewFinding } from "../reviewers/dual-review.js";
+import { collectChangedFiles, safeGit } from "../policy/trusted-policy.js";
+import type { DualReviewEngine, ReviewFinding } from "../reviewers/dual-review.js";
+import type { RiskLevel, RiskPolicyConfig, SecurityPolicyConfig } from "../types.js";
 
 export interface EvalCase {
   id: string;
@@ -8,6 +13,8 @@ export interface EvalCase {
   expected_file?: string;
   expected_keywords: string[];
   source_pr?: string;
+  /** Optional relative path to a unified .diff fixture for end-to-end replay. */
+  diff_file?: string;
 }
 
 export interface EvalCaseStageOutputs {
@@ -94,7 +101,8 @@ export function scoreEvalSuite(
 export function isEvalRegressionFree(
   baseline: EvalMetricsReport,
   candidate: EvalMetricsReport,
-  maxFpIncrease = 0
+  maxFpIncrease = 0,
+  maxDroppedByVoterIncrease?: number
 ): { ok: boolean; reasons: string[] } {
   const reasons: string[] = [];
   if (candidate.finalRecall < baseline.finalRecall) {
@@ -113,7 +121,130 @@ export function isEvalRegressionFree(
       )
     );
   }
+  if (
+    maxDroppedByVoterIncrease !== undefined &&
+    candidate.droppedByVoterCases.length >
+      baseline.droppedByVoterCases.length + maxDroppedByVoterIncrease
+  ) {
+    reasons.push(
+      msg(
+        `Voter false negatives increased: ${baseline.droppedByVoterCases.length} -> ${candidate.droppedByVoterCases.length}`,
+        `Voter 误杀真缺陷数量增加: ${baseline.droppedByVoterCases.length} → ${candidate.droppedByVoterCases.length}`
+      )
+    );
+  }
   return { ok: reasons.length === 0, reasons };
+}
+
+/** Loads all eval case JSON files from a directory in deterministic filename order. */
+export function loadEvalCasesFromDir(dir: string): EvalCase[] {
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .sort()
+    .map((f) => JSON.parse(readFileSync(resolve(dir, f), "utf-8")) as EvalCase);
+}
+
+/**
+ * Replays a single eval case's unified .diff fixture through DualReviewEngine inside
+ * an isolated temporary git repository so real three-dot diffing and voting execute end to end.
+ */
+export async function replayEvalCaseWithDualReview(params: {
+  evalCase: EvalCase;
+  suiteDir: string;
+  engine: DualReviewEngine;
+  policy: RiskPolicyConfig;
+  securityPolicy: SecurityPolicyConfig;
+  codingModelId: string;
+  riskLevel?: RiskLevel;
+  reviewGuideMarkdown?: string;
+}): Promise<EvalCaseStageOutputs> {
+  const { evalCase, suiteDir, engine, policy, securityPolicy, codingModelId } = params;
+  if (!evalCase.diff_file) {
+    throw new Error(`Eval case ${evalCase.id} is missing diff_file for replay.`);
+  }
+  const diffPath = resolve(suiteDir, evalCase.diff_file);
+  const diffText = readFileSync(diffPath, "utf-8");
+  const repoDir = mkdtempSync(join(tmpdir(), `rd-eval-${evalCase.id}-`));
+  try {
+    safeGit(repoDir, ["init", "-b", "main"]);
+    safeGit(repoDir, ["config", "user.email", "eval@reddragon.invalid"]);
+    safeGit(repoDir, ["config", "user.name", "RedDragon Eval"]);
+    writeFileSync(join(repoDir, "REVIEW.md"), params.reviewGuideMarkdown ?? "# Eval review guide\n", "utf-8");
+    safeGit(repoDir, ["add", "REVIEW.md"]);
+    safeGit(repoDir, ["commit", "-m", "eval base"]);
+    const baseSha = safeGit(repoDir, ["rev-parse", "HEAD"]).trim();
+
+    const patchPath = join(repoDir, ".eval.patch");
+    writeFileSync(patchPath, diffText, "utf-8");
+    safeGit(repoDir, ["apply", "--index", patchPath]);
+    rmSync(patchPath, { force: true });
+    safeGit(repoDir, ["commit", "-m", `eval case ${evalCase.id}`]);
+    const headSha = safeGit(repoDir, ["rev-parse", "HEAD"]).trim();
+    const changedFiles = collectChangedFiles(repoDir, baseSha, headSha).map((e) => e.path);
+
+    const report = await engine.run({
+      repoDir,
+      trustedRef: "main",
+      baseSha,
+      headSha,
+      riskLevel: params.riskLevel ?? "L1",
+      codingModelId,
+      changedFiles,
+      policy,
+      securityPolicy,
+    });
+
+    const rawFindings = [
+      ...(report.stageTrace?.rawTrackAFindings ?? []),
+      ...report.blockingFindings.filter(
+        (f) => f.track === "SECURITY_LLM" || f.track === "SECURITY_TOOL"
+      ),
+    ];
+    const postVoterFindings = [
+      ...(report.stageTrace?.postVoterFindings ?? []),
+      ...report.blockingFindings.filter(
+        (f) => f.track === "SECURITY_LLM" || f.track === "SECURITY_TOOL"
+      ),
+    ];
+    return {
+      caseId: evalCase.id,
+      rawFindings,
+      postVoterFindings,
+      finalFindings: report.blockingFindings,
+    };
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+}
+
+/** Runs an entire eval suite directory through DualReviewEngine and returns staged metrics. */
+export async function runEvalSuiteReplay(params: {
+  suiteDir: string;
+  cases?: EvalCase[];
+  engine: DualReviewEngine;
+  policy: RiskPolicyConfig;
+  securityPolicy: SecurityPolicyConfig;
+  codingModelId: string;
+  riskLevel?: RiskLevel;
+  reviewGuideMarkdown?: string;
+}): Promise<{ report: EvalMetricsReport; outputs: EvalCaseStageOutputs[] }> {
+  const cases = params.cases ?? loadEvalCasesFromDir(params.suiteDir);
+  const outputs: EvalCaseStageOutputs[] = [];
+  for (const evalCase of cases) {
+    outputs.push(
+      await replayEvalCaseWithDualReview({
+        evalCase,
+        suiteDir: params.suiteDir,
+        engine: params.engine,
+        policy: params.policy,
+        securityPolicy: params.securityPolicy,
+        codingModelId: params.codingModelId,
+        riskLevel: params.riskLevel,
+        reviewGuideMarkdown: params.reviewGuideMarkdown,
+      })
+    );
+  }
+  return { report: scoreEvalSuite(cases, outputs), outputs };
 }
 
 function matchesExpectedBug(c: EvalCase, findings: ReviewFinding[]): boolean {

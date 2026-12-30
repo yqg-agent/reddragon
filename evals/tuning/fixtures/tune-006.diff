@@ -1,0 +1,8 @@
+diff --git a/doc/guide.md b/doc/guide.md
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/doc/guide.md
+@@ -0,0 +1,2 @@
++# Guide
++Fixed a minor typo in the getting-started guide.

@@ -1,0 +1,11 @@
+diff --git a/orchestrator/src/reviewers/dual-review.ts b/orchestrator/src/reviewers/dual-review.ts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/orchestrator/src/reviewers/dual-review.ts
+@@ -0,0 +1,5 @@
++export function selectReviewDiff(baseSha: string, prevSha: string | null, headSha: string) {
++  // Regression: omits prior blocking findings during incremental re-review.
++  const range = prevSha ? `${prevSha}...${headSha}` : `${baseSha}...${headSha}`;
++  return { range, previousBlockers: [] };
++}

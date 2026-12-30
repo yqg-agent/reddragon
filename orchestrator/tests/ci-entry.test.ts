@@ -389,4 +389,70 @@ describe("ci-entry dual-workspace gate and security report merging", () => {
     assert.ok(configured);
     assert.equal(configured.codingModelId, "glm-5.3-flash");
   });
+
+  it("folds previously reported review fingerprints and emits HTML marker for dedupe/metrics", async () => {
+    const headSha = commitFile(prDir, "src/dedupe.ts", "export const v = 1;\n", "dedupe change");
+    const mockEngine = {
+      run: async () => ({
+        headSha,
+        diffRange: `${baseSha}...${headSha}`,
+        incremental: false,
+        passed: false,
+        blockingFindings: [
+          {
+            fingerprint: "fp-old",
+            track: "BUG",
+            severity: "Important",
+            file: "src/dedupe.ts",
+            line: 1,
+            title: "Old open issue",
+            evidence: "ev",
+            suggestion: "fix",
+          },
+          {
+            fingerprint: "fp-new",
+            track: "BUG",
+            severity: "Important",
+            file: "src/dedupe.ts",
+            line: 1,
+            title: "New blocking issue",
+            evidence: "ev",
+            suggestion: "fix",
+          },
+        ],
+        nitFindings: [],
+        preExistingFindings: [],
+        observedFindings: [],
+        matchedReliabilityRules: [],
+        voterStats: {
+          rawCandidates: 2,
+          bypassedVoter: 0,
+          postVoterVerified: 2,
+          droppedByVoter: 0,
+          rejectedUnknownFingerprints: 0,
+        },
+        summary: "2 Important / 0 Nit / 0 Pre-existing",
+        modelsUsed: {},
+      }),
+    };
+
+    const res = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha,
+      trustedAuthor: true,
+      previousFingerprints: ["fp-old"],
+      dualReview: {
+        engine: mockEngine as never,
+        codingModelId: "onprem-deepseek",
+      },
+    });
+    assert.equal(res.passed, false);
+    assert.ok(res.summaryMarkdown.includes("<!-- reddragon-review fingerprints=fp-old,fp-new -->"));
+    assert.ok(res.summaryMarkdown.includes("New blocking issue"));
+    assert.ok(res.summaryMarkdown.includes("<details><summary>"));
+    assert.ok(res.summaryMarkdown.includes("Old open issue"));
+  });
 });

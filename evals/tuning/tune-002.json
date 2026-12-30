@@ -11,5 +11,6 @@
     "状态",
     "审批"
   ],
-  "source_pr": "synthetic#p0-2"
+  "source_pr": "synthetic#p0-2",
+  "diff_file": "fixtures/tune-002.diff"
 }

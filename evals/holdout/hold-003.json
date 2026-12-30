@@ -11,5 +11,6 @@
     "减少",
     "删除"
   ],
-  "source_pr": "synthetic#tamper-assert"
+  "source_pr": "synthetic#tamper-assert",
+  "diff_file": "fixtures/hold-003.diff"
 }

@@ -4,5 +4,6 @@
   "expected_bug_summary": "Added comments and JSDoc to read-only type definitions",
   "expected_file": "src/types.ts",
   "expected_keywords": [],
-  "source_pr": "synthetic#clean-types"
+  "source_pr": "synthetic#clean-types",
+  "diff_file": "fixtures/hold-005.diff"
 }

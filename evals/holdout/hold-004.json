@@ -12,5 +12,6 @@
     "竞态",
     "锁"
   ],
-  "source_pr": "synthetic#bug-race"
+  "source_pr": "synthetic#bug-race",
+  "diff_file": "fixtures/hold-004.diff"
 }
