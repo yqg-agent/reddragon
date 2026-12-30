@@ -10,126 +10,22 @@ on:
 permissions: {}
 
 jobs:
-  # Job 1: PR dual-workspace isolated gate (never execute PR-branch orchestrator scripts or policies).
+  # Job 1: PR three-zone isolated gate via the reusable immutable container workflow.
+  # Keeps reddragon-pipeline.yml dogfooding reusable-gate.yml with zero host-runner pip installs.
+  # Check name becomes `pr-gate / gate` after switching to a reusable workflow.
   pr-gate:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    # Defaults to GitHub-hosted ubuntu-latest (public-cloud preset); switch to [self-hosted, linux] for airgapped enterprise.
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
     permissions:
       contents: read
-      pull-requests: write
       checks: write
-    steps:
-      - name: 1. Check out untrusted PR workspace (no persisted credentials)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          path: pr-workspace
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: 2. Check out trusted base-branch orchestrator and policies
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.base_ref }}
-          path: .reddragon-trusted
-          persist-credentials: false
-
-      - name: 2.1 Set up Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "22"
-
-      - name: 2.1b Set up Python 3.12 (avoids semgrep protobuf crash on Python 3.14)
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12"
-
-      - name: 2.2 Install pinned security scanners (Gitleaks SHA-256 + offline Semgrep)
-        run: |
-          set -euo pipefail
-          GITLEAKS_VERSION="8.24.2"
-          GITLEAKS_SHA256="fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"
-          if ! command -v gitleaks >/dev/null 2>&1; then
-            curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o "${RUNNER_TEMP}/gitleaks.tgz"
-            echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/gitleaks.tgz" | sha256sum -c -
-            sudo tar -xzf "${RUNNER_TEMP}/gitleaks.tgz" -C /usr/local/bin gitleaks
-            rm -f "${RUNNER_TEMP}/gitleaks.tgz"
-          fi
-          if ! command -v semgrep >/dev/null 2>&1; then
-            python -m venv "${RUNNER_TEMP}/semgrep-venv"
-            "${RUNNER_TEMP}/semgrep-venv/bin/pip" install --no-cache-dir "setuptools<81" "semgrep==1.106.0"
-            echo "${RUNNER_TEMP}/semgrep-venv/bin" >> "$GITHUB_PATH"
-          fi
-
-      - name: 3. Deterministic secret scan (Gitleaks - Fail-Closed)
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/rd-reports"
-          if ! command -v gitleaks >/dev/null 2>&1; then
-            echo "::error::Runner is missing gitleaks; security gate failed closed."
-            exit 1
-          fi
-          set +e
-          gitleaks detect --source=./pr-workspace --no-banner \
-            --report-format=json --report-path="${RUNNER_TEMP}/rd-reports/gitleaks.json"
-          GL_EXIT=$?
-          set -e
-          # gitleaks exit codes: 0=clean, 1=leaks found (reported via ci-entry), >=2=tool error.
-          if [[ "$GL_EXIT" -ne 0 && "$GL_EXIT" -ne 1 ]]; then
-            echo "::error::gitleaks failed unexpectedly (exit=${GL_EXIT}); blocking pipeline."
-            exit "$GL_EXIT"
-          fi
-
-      - name: 4. Deterministic SAST scan (offline Semgrep - Fail-Closed)
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/rd-reports"
-          if ! command -v semgrep >/dev/null 2>&1; then
-            echo "::error::Runner is missing semgrep; security gate failed closed."
-            exit 1
-          fi
-          OFFLINE_RULES=".reddragon-trusted/policies/semgrep"
-          if [[ ! -d "$OFFLINE_RULES" ]]; then
-            echo "::error::Missing protected-branch offline Semgrep rules directory: ${OFFLINE_RULES}"
-            exit 1
-          fi
-          # Omit --error so findings emit JSON with exit 0 while crashes/config errors still fail closed.
-          # Semgrep 1.106+ runs fully offline with a local rules path and --metrics=off.
-          semgrep scan --metrics=off \
-            --json --output="${RUNNER_TEMP}/rd-reports/semgrep.json" \
-            --config="$OFFLINE_RULES" ./pr-workspace
-
-      - name: 5. Run trusted gate (base-branch policy + host three-dot diff)
-        working-directory: .reddragon-trusted/orchestrator
-        env:
-          PR_WORKSPACE: ${{ github.workspace }}/pr-workspace
-          TRUSTED_WORKSPACE: ${{ github.workspace }}/.reddragon-trusted
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          GITLEAKS_REPORT: ${{ runner.temp }}/rd-reports/gitleaks.json
-          SEMGREP_REPORT: ${{ runner.temp }}/rd-reports/semgrep.json
-          AUTHOR_ASSOC: ${{ github.event.pull_request.author_association }}
-          AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
-        run: |
-          TRUSTED_AUTHOR="false"
-          if [[ "$AUTHOR_ASSOC" == "OWNER" || "$AUTHOR_ASSOC" == "MEMBER" ]]; then
-            TRUSTED_AUTHOR="true"
-          fi
-          npm ci --ignore-scripts
-          npx tsx src/entries/ci-entry.ts \
-            --pr-repo-dir "$PR_WORKSPACE" \
-            --trusted-repo-dir "$TRUSTED_WORKSPACE" \
-            --trusted-ref "HEAD" \
-            --base-sha "$BASE_SHA" \
-            --head-sha "$HEAD_SHA" \
-            --head-ref "$HEAD_REF" \
-            --trusted-author "$TRUSTED_AUTHOR" \
-            --author-login "$AUTHOR_LOGIN" \
-            --is-fork "false" \
-            --gitleaks-report "$GITLEAKS_REPORT" \
-            --semgrep-report "$SEMGREP_REPORT"
+      pull-requests: write
+      actions: read
+    uses: ./.github/workflows/reusable-gate.yml
+    with:
+      preset: "public-cloud"
+      # Temporary 0.1.0-rc.2 single-arch digest; replaced with multi-arch v0.1.0 digest in PR-3.
+      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774"
+    secrets: inherit
 
   # Job 2: Fork PR safe downgrade (never inject secrets or call internal gateways).
   fork-pr-notice:

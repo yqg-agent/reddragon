@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Codex CLI adapter (reuses the shared contract in _common.sh).
+# Codex CLI adapter (experimental: lacks gateway env mapping and native turn/budget flag passthrough).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../_common.sh

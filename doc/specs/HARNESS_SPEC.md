@@ -148,12 +148,12 @@ Adapters must **explicitly distinguish** the following exit codes inside their s
 
 Unified entrypoint: `/opt/reddragon/adapters/<adapter>/run.sh`
 
-| Adapter | Key Non-Interactive Flag Requirements | Budget & Permission Controls |
-| :--- | :--- | :--- |
-| `claude-code` | `claude -p --output-format json --max-turns <N> --max-budget-usd <USD>` | Strongly isolated ephemeral containers recommend `--permission-mode bypassPermissions` (or `--permission-mode dontAsk --allowedTools ...`); if `--permission-mode auto` is used, the adapter must parse repeated-block exit reasons and map them to `20` rather than `40` |
-| `codex` | `codex exec --json` | `--full-auto` (backed externally by container networking and read-only policy mounts); map turn/cost cap violations to exit code `30` |
-| `opencode` | Headless non-interactive CLI mode | Adapter parses the JSON event stream to extract exit reason and token statistics |
-| `gemini-cli` | Headless non-interactive mode | Same as above; uniformly map exit codes to `0/10/20/30/40` |
+| Adapter | Status | Key Non-Interactive Flag Requirements | Budget & Permission Controls |
+| :--- | :---: | :--- | :--- |
+| `claude-code` | Primary | `claude -p --output-format json --max-turns <N> --max-budget-usd <USD>` | Strongly isolated ephemeral containers recommend `--permission-mode bypassPermissions` (or `--permission-mode dontAsk --allowedTools ...`); if `--permission-mode auto` is used, the adapter must parse repeated-block exit reasons and map them to `20` rather than `40` |
+| `codex` | Experimental | `codex exec --json` | `--full-auto` (backed externally by container networking and read-only policy mounts); currently lacks gateway env mapping and native turn/budget flag passthrough |
+| `opencode` | Experimental | Headless non-interactive CLI mode | Adapter parses the JSON event stream; currently lacks gateway env mapping and native turn/budget flag passthrough |
+| `gemini-cli` | Experimental | Headless non-interactive mode | Same as above; currently lacks gateway env mapping and native turn/budget flag passthrough |
 
 > **Budget Flag Note**: Not all CLIs (such as certain Codex/OpenCode/Gemini versions) natively support `--max-budget-usd`. Adapters pass it through on a best-effort basis where supported, while **hard cost caps are uniformly enforced by the controlled model gateway's real ledger plus host-side inter-round circuit breakers**.
 
