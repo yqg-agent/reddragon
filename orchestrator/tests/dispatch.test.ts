@@ -22,7 +22,7 @@ function commitFile(repoDir: string, relPath: string, content: string, msg: stri
   return git(repoDir, ["rev-parse", "HEAD"]);
 }
 
-describe("dispatch 端到端闭环联调测试", () => {
+describe("dispatch end-to-end orchestration", () => {
   let repoDir: string;
   let stateDir: string;
   let baseSha: string;
@@ -61,7 +61,7 @@ describe("dispatch 端到端闭环联调测试", () => {
     rmSync(stateDir, { recursive: true, force: true });
   });
 
-  it("完整串联策略加载、SQLite 持久化、合规异构双轨评审与飞书审批挂起", async () => {
+  it("wires policy loading, SQLite persistence, compliant dual review, and approval gating", async () => {
     commitFile(repoDir, "src/app.ts", "export const x = 1;\n", "feature");
     const cards: EscalationCardPayload[] = [];
     const task: TaskInput = {
@@ -82,7 +82,7 @@ describe("dispatch 端到端闭环联调测试", () => {
         work_branch: "agent/rd-e2e-01",
       },
       estimated_risk_level: "L1",
-      objective: "端到端联调",
+      objective: "End-to-end dispatch integration test",
       acceptance_criteria: [],
       feedback_context: {
         stage: null,
@@ -146,7 +146,7 @@ describe("dispatch 端到端闭环联调测试", () => {
     }
   });
 
-  it("仓库处于熔断拦截状态时，dispatch 应直接拒绝并不启动沙箱", async () => {
+  it("rejects dispatch without launching sandbox when repository circuit breaker is tripped", async () => {
     const dbPath = join(stateDir, "cb-state.db");
     const setupStore = new SqliteStateStore(dbPath);
     setupStore.upsertCircuitBreakerState({
@@ -154,7 +154,7 @@ describe("dispatch 端到端闭环联调测试", () => {
       allow_new_auto_dispatch: false,
       l0_auto_merge_mode: "observe",
       actions: ["HALT_ALL_COMPLIANCE_P0"],
-      reasons: ["模拟 P0 合规越界"],
+      reasons: ["Simulated P0 compliance breach"],
     });
     setupStore.close();
 
@@ -220,7 +220,7 @@ describe("dispatch 端到端闭环联调测试", () => {
     assert.equal(cards[0]?.trigger, "CIRCUIT_BREAKER_TRIPPED");
   });
 
-  it("prepareIsolatedSandboxClone 创建独立 .git 目录并移除 origin 远端", () => {
+  it("prepareIsolatedSandboxClone creates an independent .git directory and removes origin remote", () => {
     const cloneDir = join(stateDir, "isolated-clone");
     const clonedSha = prepareIsolatedSandboxClone({
       sourceRepoDir: repoDir,
@@ -229,7 +229,7 @@ describe("dispatch 端到端闭环联调测试", () => {
       workBranch: "agent/iso-1",
     });
     assert.equal(clonedSha, baseSha);
-    // 独立克隆中的 .git 应是目录而非指向宿主机路径的文件
+    // Independent clone must have a .git directory, not a gitdir pointer file.
     assert.equal(existsSync(join(cloneDir, ".git", "HEAD")), true);
     const remotes = git(cloneDir, ["remote"]);
     assert.equal(remotes, "");

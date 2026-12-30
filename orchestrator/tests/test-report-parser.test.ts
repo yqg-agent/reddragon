@@ -8,8 +8,8 @@ import {
   parseLcov,
 } from "../src/policy/test-report-parser.js";
 
-describe("跨语言测试与覆盖率报告归一化解析器测试", () => {
-  it("解析 JUnit XML（含 testsuite 汇总与回退 testcase 统计）", () => {
+describe("Cross-language test and coverage report normalizers", () => {
+  it("parses JUnit XML (testsuite summaries and testcase fallback)", () => {
     const xmlWithSuite = `
       <testsuites>
         <testsuite name="s1" tests="10" failures="1" errors="1" skipped="2"></testsuite>
@@ -36,14 +36,14 @@ describe("跨语言测试与覆盖率报告归一化解析器测试", () => {
     });
   });
 
-  it("解析 go test -json 输出流并忽略包级事件", () => {
+  it("parses go test -json output and ignores package-level events", () => {
     const ndjson = [
       '{"Action":"run","Package":"p","Test":"TestA"}',
       '{"Action":"pass","Package":"p","Test":"TestA"}',
       '{"Action":"fail","Package":"p","Test":"TestB"}',
       '{"Action":"skip","Package":"p","Test":"TestC"}',
       '{"Action":"pass","Package":"p"}',
-      "非 JSON 日志行",
+      "non-JSON log line",
     ].join("\n");
     assert.deepEqual(parseGoTestJson(ndjson), {
       executed: 3,
@@ -53,7 +53,7 @@ describe("跨语言测试与覆盖率报告归一化解析器测试", () => {
     });
   });
 
-  it("解析 LCOV 与 Cobertura 覆盖率并合并归一化摘要", () => {
+  it("parses LCOV and Cobertura coverage and merges normalized summary", () => {
     const lcov = "TN:\nSF:a.ts\nLF:20\nLH:17\nBRF:10\nBRH:8\nend_of_record\n";
     assert.deepEqual(parseLcov(lcov), {
       line_coverage_pct: 85,

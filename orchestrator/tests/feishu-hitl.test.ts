@@ -88,7 +88,7 @@ function sign(ts: string, nonce: string, key: string, rawBody: string): string {
   return createHash("sha256").update(`${ts}${nonce}${key}${rawBody}`, "utf-8").digest("hex");
 }
 
-describe("FeishuAppNotifier 与 FeishuCallbackHandler 测试", () => {
+describe("FeishuAppNotifier and FeishuCallbackHandler", () => {
   let tempDir: string;
   let store: SqliteStateStore;
 
@@ -117,7 +117,7 @@ describe("FeishuAppNotifier 与 FeishuCallbackHandler 测试", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it("HTTP 200 但业务码 code !== 0 时必须报错且卡片内容脱敏", async () => {
+  it("throws when HTTP 200 returns business code !== 0 and redacts card payloads", async () => {
     let calls = 0;
     const mockFetch: typeof fetch = async (input) => {
       calls += 1;
@@ -146,7 +146,7 @@ describe("FeishuAppNotifier 与 FeishuCallbackHandler 测试", () => {
           riskLevel: "L2",
           trigger: "APPROVAL_REQUIRED",
           headSha: "sha_latest",
-          summary: "包含 sk-abcdefghijklmnop 密钥",
+          summary: "Contains secret sk-abcdefghijklmnop",
           details: [],
         }),
       /code=19024/
@@ -160,7 +160,7 @@ describe("FeishuAppNotifier 与 FeishuCallbackHandler 测试", () => {
         riskLevel: "L2",
         trigger: "APPROVAL_REQUIRED",
         headSha: "sha_latest",
-        summary: "包含 sk-abcdefghijklmnop 密钥",
+        summary: "Contains secret sk-abcdefghijklmnop",
         details: [],
       },
       "ACTIVE"
@@ -168,7 +168,7 @@ describe("FeishuAppNotifier 与 FeishuCallbackHandler 测试", () => {
     assert.ok(!JSON.stringify(card).includes("sk-abcdef"));
   });
 
-  it("验签、防重放、Bot 拦截、Commit SHA 强绑定及 L2 双人审批推进", async () => {
+  it("enforces signature check, replay protection, bot blocking, SHA binding, and L2 dual approval", async () => {
     const merged: string[] = [];
     const handler = new FeishuCallbackHandler({
       encryptKey: "enc_secret",
@@ -186,7 +186,7 @@ describe("FeishuAppNotifier 与 FeishuCallbackHandler 测试", () => {
       },
     });
 
-    // 1. url_verification 握手
+    // 1. url_verification handshake.
     const challengeRes = await handler.handle(
       JSON.stringify({ type: "url_verification", token: "vt_ok", challenge: "chal_1" }),
       {}
@@ -194,7 +194,7 @@ describe("FeishuAppNotifier 与 FeishuCallbackHandler 测试", () => {
     assert.equal(challengeRes.httpStatus, 200);
     assert.equal(challengeRes.body.challenge, "chal_1");
 
-    // 2. 错误签名拦截
+    // 2. Reject invalid signature.
     const badSigRes = await handler.handle("{}", {
       timestamp: "1700000000",
       nonce: "n1",
@@ -236,26 +236,26 @@ describe("FeishuAppNotifier 与 FeishuCallbackHandler 测试", () => {
       };
     };
 
-    // 3. 过期 Commit SHA 被拒
+    // 3. Reject stale commit SHA.
     const stale = makeEvt("e-stale", "ou_alice", "old_sha");
     const staleRes = await handler.handle(stale.raw, stale.headers);
-    assert.ok(JSON.stringify(staleRes.body).includes("失效"));
+    assert.ok(JSON.stringify(staleRes.body).toLowerCase().includes("stale"));
 
-    // 4. Bot 账号被拒
+    // 4. Reject bot account.
     const bot = makeEvt("e-bot", "ou_bot", "sha_latest");
     const botRes = await handler.handle(bot.raw, bot.headers);
-    assert.ok(JSON.stringify(botRes.body).includes("权限"));
+    assert.ok(JSON.stringify(botRes.body).toLowerCase().includes("permission"));
 
-    // 5. Alice 第 1 票通过（1/2，未入队）
+    // 5. Alice casts vote 1/2 (stays in HUMAN_GATE).
     const p1 = makeEvt("e-alice-1", "ou_alice", "sha_latest");
     await handler.handle(p1.raw, p1.headers);
     assert.equal(store.getTask("RD-L2-1")?.state, "HUMAN_GATE");
 
-    // 6. 同一 event_id 重放被拦截
+    // 6. Reject replayed event_id.
     const replay = await handler.handle(p1.raw, p1.headers);
-    assert.ok(JSON.stringify(replay.body).includes("已处理"));
+    assert.ok(JSON.stringify(replay.body).toLowerCase().includes("already processed"));
 
-    // 7. Bob 第 2 票通过（2/2，进入 MERGE_QUEUE）
+    // 7. Bob casts vote 2/2 (advances to MERGE_QUEUE).
     const p2 = makeEvt("e-bob-1", "ou_bob", "sha_latest");
     await handler.handle(p2.raw, p2.headers);
     assert.equal(store.getTask("RD-L2-1")?.state, "MERGE_QUEUE");

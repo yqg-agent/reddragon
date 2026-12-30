@@ -25,27 +25,27 @@ const makeFinding = (
   suggestion: "",
 });
 
-describe("eval-runner 分阶段召回率与回归准入测试", () => {
-  it("准确拆解 raw / postVoter / final 召回率并识别 Voter 误杀", () => {
+describe("eval-runner staged recall and regression gating", () => {
+  it("breaks down raw / postVoter / final recall and identifies Voter false negatives", () => {
     const cases: EvalCase[] = [
       {
         id: "pos-1",
         kind: "positive",
-        expected_bug_summary: "超时未设置",
+        expected_bug_summary: "Missing timeout",
         expected_file: "a.ts",
-        expected_keywords: ["超时"],
+        expected_keywords: ["timeout"],
       },
       {
         id: "pos-2",
         kind: "positive",
-        expected_bug_summary: "空指针崩溃",
+        expected_bug_summary: "Null pointer crash",
         expected_file: "b.ts",
-        expected_keywords: ["空指针"],
+        expected_keywords: ["null pointer"],
       },
       {
         id: "neg-1",
         kind: "negative",
-        expected_bug_summary: "干净 PR",
+        expected_bug_summary: "Clean PR",
         expected_keywords: [],
       },
     ];
@@ -53,13 +53,13 @@ describe("eval-runner 分阶段召回率与回归准入测试", () => {
     const report = scoreEvalSuite(cases, [
       {
         caseId: "pos-1",
-        rawFindings: [makeFinding("f1", "a.ts", "fetch 缺少超时")],
-        postVoterFindings: [makeFinding("f1", "a.ts", "fetch 缺少超时")],
-        finalFindings: [makeFinding("f1", "a.ts", "fetch 缺少超时")],
+        rawFindings: [makeFinding("f1", "a.ts", "fetch missing timeout")],
+        postVoterFindings: [makeFinding("f1", "a.ts", "fetch missing timeout")],
+        finalFindings: [makeFinding("f1", "a.ts", "fetch missing timeout")],
       },
       {
         caseId: "pos-2",
-        rawFindings: [makeFinding("f2", "b.ts", "可能触发空指针")],
+        rawFindings: [makeFinding("f2", "b.ts", "Possible null pointer")],
         postVoterFindings: [],
         finalFindings: [],
       },
@@ -67,7 +67,7 @@ describe("eval-runner 分阶段召回率与回归准入测试", () => {
         caseId: "neg-1",
         rawFindings: [],
         postVoterFindings: [],
-        finalFindings: [makeFinding("fp1", "c.ts", "误报阻断", "Important")],
+        finalFindings: [makeFinding("fp1", "c.ts", "False positive blocker", "Important")],
       },
     ]);
 
@@ -86,7 +86,7 @@ describe("eval-runner 分阶段召回率与回归准入测试", () => {
     assert.equal(regCheck.reasons.length, 2);
   });
 
-  it("仓库公开 evals/tuning 与 evals/holdout 基准样本均合法且可被 scoreEvalSuite 打分", () => {
+  it("loads and scores all public evals/tuning and evals/holdout benchmark cases", () => {
     const loadDir = (rel: string): EvalCase[] => {
       const dir = resolve(process.cwd(), "..", rel);
       return readdirSync(dir)
@@ -95,14 +95,14 @@ describe("eval-runner 分阶段召回率与回归准入测试", () => {
     };
     const tuning = loadDir("evals/tuning");
     const holdout = loadDir("evals/holdout");
-    assert.ok(tuning.length >= 8, `tuning 样本数不足: ${tuning.length}`);
-    assert.ok(holdout.length >= 6, `holdout 样本数不足: ${holdout.length}`);
+    assert.ok(tuning.length >= 8, `Insufficient tuning cases: ${tuning.length}`);
+    assert.ok(holdout.length >= 6, `Insufficient holdout cases: ${holdout.length}`);
 
     for (const c of [...tuning, ...holdout]) {
       assert.ok(c.id && c.expected_bug_summary);
       assert.ok(c.kind === "positive" || c.kind === "negative");
       if (c.kind === "positive") {
-        assert.ok(c.expected_keywords.length > 0, `${c.id} 正样本缺少 expected_keywords`);
+        assert.ok(c.expected_keywords.length > 0, `${c.id} positive case is missing expected_keywords`);
       }
     }
 

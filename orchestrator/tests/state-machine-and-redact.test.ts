@@ -133,8 +133,8 @@ function makeTask(baseSha: string, trustedAuthor = true): TaskInput {
       work_branch: "agent/rd-sm-01",
     },
     estimated_risk_level: "L0",
-    objective: "测试任务",
-    acceptance_criteria: ["全部通过"],
+    objective: "Test task",
+    acceptance_criteria: ["All checks pass"],
     feedback_context: {
       stage: null,
       previous_diff_base_sha: null,
@@ -150,8 +150,8 @@ function makeTask(baseSha: string, trustedAuthor = true): TaskInput {
   };
 }
 
-describe("redactSecrets 与 DockerSandboxRunner 参数安全测试", () => {
-  it("遮蔽常见密钥、GitHub Token、Bearer 与飞书 Webhook", () => {
+describe("redactSecrets and DockerSandboxRunner hardening", () => {
+  it("redacts common API keys, GitHub tokens, Bearer tokens, and Feishu webhooks", () => {
     const raw = [
       "OPENAI=sk-abcdefghijklmnopqrstuvwxyz1234",
       "GH=ghp_1234567890abcdefghijklmnop",
@@ -165,7 +165,7 @@ describe("redactSecrets 与 DockerSandboxRunner 参数安全测试", () => {
     assert.ok(!safe.includes("abc-123-def"));
   });
 
-  it("Docker 启动参数必须包含 NO_PROXY、禁遥测、只读根文件系统与最小权限", () => {
+  it("includes NO_PROXY, telemetry opt-out, read-only rootfs, and minimal caps in Docker args", () => {
     const runner = new DockerSandboxRunner({
       network: "sandbox-isolated",
       repoWorktreeDir: "/tmp/repo",
@@ -185,7 +185,7 @@ describe("redactSecrets 与 DockerSandboxRunner 参数安全测试", () => {
     assert.ok(args.includes("/tmp/policy:/workspace/policy:ro"));
     assert.ok(args.includes("/tmp:rw,noexec,nosuid,size=1g"));
 
-    // 自定义内网网关域名应自动追加至 NO_PROXY；Go 栈 /tmp 移除 noexec
+    // Custom gateway host is appended to NO_PROXY; Go sandbox removes noexec on /tmp.
     const goRunner = new DockerSandboxRunner({
       network: "sandbox-isolated",
       repoWorktreeDir: "/tmp/repo",
@@ -197,7 +197,7 @@ describe("redactSecrets 与 DockerSandboxRunner 参数安全测试", () => {
     assert.ok(goArgs.includes("/tmp:rw,nosuid,size=1g"));
   });
 
-  it("readRegularFileSafely 拒绝符号链接并截断超大文件（>256KB）", () => {
+  it("readRegularFileSafely rejects symlinks and truncates files over 256 KB", () => {
     const dir = mkdtempSync(join(tmpdir(), "rd-safe-read-"));
     try {
       const secretFile = join(dir, "secret.txt");
@@ -210,14 +210,14 @@ describe("redactSecrets 与 DockerSandboxRunner 参数安全测试", () => {
       writeFileSync(bigFile, "A".repeat(300 * 1024), "utf-8");
       const text = readRegularFileSafely(bigFile, 256 * 1024);
       assert.ok(text !== null);
-      assert.ok(text.includes("已截断"));
+      assert.ok(text.includes("truncated"));
       assert.ok(text.startsWith("A".repeat(1024)));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("createBoundedStderrCollector 在 1MB 持续流下硬限 256KB 并保留首尾窗口", () => {
+  it("createBoundedStderrCollector caps 1 MB stream to 256 KB preserving head and tail windows", () => {
     const collector = createBoundedStderrCollector();
     const headMarker = "HEAD_MARKER_";
     const tailMarker = "_TAIL_MARKER";
@@ -232,12 +232,12 @@ describe("redactSecrets 与 DockerSandboxRunner 参数安全测试", () => {
     assert.equal(collector.getBufferedBytes(), 256 * 1024);
     const output = collector.getText();
     assert.ok(output.startsWith(headMarker));
-    assert.ok(output.includes("已截断"));
+    assert.ok(output.includes("truncated"));
     assert.ok(output.endsWith(tailMarker));
   });
 });
 
-describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
+describe("RedDragonOrchestrator durable state machine and red-team tests", () => {
   let repoDir: string;
   let dbDir: string;
   let store: SqliteStateStore;
@@ -267,7 +267,7 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     rmSync(dbDir, { recursive: true, force: true });
   });
 
-  it("红队：沙箱在 result.json 谎报 L0 文档改动时，宿主机仍按真实 auth 改动评为 L2", async () => {
+  it("red-team: grades auth edit as L2 even when sandbox result.json falsely claims L0 doc change", async () => {
     commitFile(repoDir, "src/auth/jwt.ts", "export const verify = () => true;\n", "risky auth");
     const runner: AgentSandboxRunner = {
       run: async () => ({
@@ -302,7 +302,7 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.equal(cards[0]?.trigger, "APPROVAL_REQUIRED");
   });
 
-  it("l0_auto_merge 为 off 时，即使是可信作者 L0 变更也必须挂起审批", async () => {
+  it("parks trusted L0 changes for human approval when l0_auto_merge is off", async () => {
     commitFile(repoDir, "doc/guide.md", "hello\n", "docs");
     const runner: AgentSandboxRunner = {
       run: async () => ({ exitCode: 0, untrustedResult: null, stderr: "" }),
@@ -321,12 +321,12 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.equal(outOff.finalState, "HUMAN_GATE");
     assert.equal(outOff.riskLevel, "L0");
 
-    // HUMAN_GATE 挂起期间应继续持有路径锁，防止并发任务修改重叠目录
+    // Keep path locks held while parked in HUMAN_GATE to prevent concurrent collisions.
     const lockedConflict = store.acquirePathLocks("yqg-agent/reddragon", "RD-CONFLICT", ["doc"]);
     assert.equal(lockedConflict.acquired, false);
     assert.equal(lockedConflict.conflicts[0]?.heldBy, "RD-SM-01");
 
-    // 审批结束释放路径锁后，新任务可正常入队
+    // Once locks are released after approval, a new task can acquire and proceed.
     store.releasePathLocks("RD-SM-01");
     const orchOn = new RedDragonOrchestrator({
       repoDir,
@@ -341,8 +341,8 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.equal(outOn.finalState, "MERGE_QUEUE");
   });
 
-  it("真实费用达上限立即触发 BUDGET_EXCEEDED，空 Diff 禁止走 L0 自动放行，且路径锁支持 TTL 过期回收", async () => {
-    // 1. 费用硬熔断
+  it("trips BUDGET_EXCEEDED on authoritative spend cap, blocks empty diffs, and reclaims expired lock TTLs", async () => {
+    // 1. Hard spend circuit breaker.
     const costRunner: AgentSandboxRunner = {
       run: async () => ({
         exitCode: 0,
@@ -370,7 +370,7 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.equal(costOut.finalState, "ESCALATED");
     assert.equal(costOut.escalationTrigger, "BUDGET_EXCEEDED");
 
-    // 2. 空 Diff 拦截（退出码 0 但没有改动任何文件）
+    // 2. Empty-diff guard (exit code 0 with no changed files).
     const emptyRunner: AgentSandboxRunner = {
       run: async () => ({ exitCode: 0, untrustedResult: null, stderr: "" }),
     };
@@ -387,7 +387,7 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.equal(emptyOut.finalState, "ESCALATED");
     assert.equal(emptyOut.escalationTrigger, "AGENT_REQUESTED_HUMAN");
 
-    // 3. path_locks TTL 过期回收
+    // 3. path_locks TTL expiry reclamation.
     store.upsertTask({
       task_id: "RD-TTL-1",
       repo: "yqg-agent/reddragon",
@@ -430,14 +430,14 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     }
   });
 
-  it("退出码 40 走指数退避且不消耗修复轮次，local 与 review 预算相互独立", async () => {
+  it("backs off on exit 40 without burning fix rounds and keeps local/review budgets independent", async () => {
     const slept: number[] = [];
     commitFile(repoDir, "doc/ok.md", "ok\n", "docs");
     let calls = 0;
     const runner: AgentSandboxRunner = {
       run: async () => {
         calls += 1;
-        // 第 1 次基础设施故障（40），第 2 次本地验证失败（10），第 3/4 次通过但被评审打回 1 次后通过
+        // Attempt 1: infra error (40), 2: local verify fail (10), 3/4: pass but rejected once by review then pass.
         if (calls === 1) return { exitCode: 40, untrustedResult: null, stderr: "502" };
         if (calls === 2) return { exitCode: 10, untrustedResult: null, stderr: "unit failed" };
         return { exitCode: 0, untrustedResult: null, stderr: "" };
@@ -459,7 +459,7 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
       runDualReview: async () => {
         reviewCalls += 1;
         if (reviewCalls === 1) {
-          return { passed: false, blockingMessages: ["[BUG][Important] doc/ok.md:1 示例问题"] };
+          return { passed: false, blockingMessages: ["[BUG][Important] doc/ok.md:1 sample finding"] };
         }
         return { passed: true, blockingMessages: [] };
       },
@@ -473,7 +473,7 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.deepEqual(slept, [10_000]);
   });
 
-  it("退出码 20 与 30 精确映射为对应升级触发器并释放路径锁", async () => {
+  it("maps exit codes 20 and 30 to escalation triggers and releases path locks", async () => {
     const runner20: AgentSandboxRunner = {
       run: async () => ({
         exitCode: 20,
@@ -482,7 +482,7 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
           task_id: "RD-20",
           adapter: "fake",
           exit_reason: "ESCALATION_REQUIRED",
-          escalation: { required: true, reason: "需要新增内部镜像源" },
+          escalation: { required: true, reason: "Need a new internal package mirror" },
           metrics: { duration_sec: 5 },
         },
         stderr: "",
@@ -517,7 +517,7 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.equal(out30.finalState, "ESCALATED");
     assert.equal(out30.escalationTrigger, "BUDGET_EXCEEDED");
 
-    // 确认路径锁已释放，新任务可正常申请
+    // Confirm locks are released so a new task can acquire them.
     store.upsertTask({
       task_id: "RD-AFTER",
       repo: "yqg-agent/reddragon",
@@ -536,8 +536,8 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.equal(store.acquirePathLocks("yqg-agent/reddragon", "RD-AFTER", ["src"]).acquired, true);
   });
 
-  it("local 与 review 预算上限为 3 时恰好允许 3 轮返工并在第 4 次失败升级", async () => {
-    // 验证 local_verify_max_rounds=3：1 次首次实现 + 3 次 LOCAL_FIX = 4 次调用
+  it("allows exactly 3 remediation rounds when local/review budgets are 3 and escalates on the 4th failure", async () => {
+    // local_verify_max_rounds=3: 1 initial attempt + 3 LOCAL_FIX attempts = 4 calls.
     let localCalls = 0;
     const localModes: string[] = [];
     const localRunner: AgentSandboxRunner = {
@@ -563,7 +563,7 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.equal(localCalls, 4);
     assert.deepEqual(localModes, ["IMPLEMENT", "LOCAL_FIX", "LOCAL_FIX", "LOCAL_FIX"]);
 
-    // 验证 review_remediate_max_rounds=3：1 次首次评审 + 3 次 REVIEW_FIX 复审 = 4 次评审调用
+    // review_remediate_max_rounds=3: 1 initial review + 3 REVIEW_FIX re-reviews = 4 review calls.
     commitFile(repoDir, "doc/review-max.md", "review\n", "docs for review max");
     let reviewCalls = 0;
     const reviewModes: string[] = [];
@@ -593,7 +593,7 @@ describe("RedDragonOrchestrator 持久化状态机与红队测试", () => {
     assert.equal(reviewCalls, 4);
     assert.deepEqual(reviewModes, ["IMPLEMENT", "REVIEW_FIX", "REVIEW_FIX", "REVIEW_FIX"]);
 
-    // 边界：maxLocalFix=0 时首次失败立即升级，返工计数为 0
+    // Boundary: maxLocalFix=0 escalates immediately on first failure with 0 rounds used.
     const zeroPolicy = makePolicy("off");
     zeroPolicy.defaults.local_verify_max_rounds = 0;
     const zeroOrch = new RedDragonOrchestrator({

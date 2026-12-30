@@ -33,7 +33,7 @@ import type {
   TaskInput,
 } from "../src/types.js";
 
-describe("运行时 P0 安全与闭环回归测试", () => {
+describe("Runtime P0 security and end-to-end regressions", () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -44,14 +44,14 @@ describe("运行时 P0 安全与闭环回归测试", () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("P0-1 & P0-4: 归档产物应拦截符号链接并对日志内密钥脱敏", () => {
+  it("P0-1 & P0-4: artifact archiving blocks symlinks and redacts secrets in logs", () => {
     const repoDir = join(tmpDir, "repo");
     const archiveDir = join(tmpDir, "archive");
     const artifactsDir = join(tmpDir, "artifacts");
     mkdirSync(repoDir, { recursive: true });
     mkdirSync(artifactsDir, { recursive: true });
 
-    // 构造含敏感 Token 的日志与指向外部宿主机文件的符号链接
+    // Create a log containing a sensitive token and a symlink pointing outside the sandbox.
     const secretHostFile = join(tmpDir, "host-secret.txt");
     writeFileSync(secretHostFile, "TOP_SECRET_HOST_DATA", "utf-8");
     writeFileSync(
@@ -77,7 +77,7 @@ describe("运行时 P0 安全与闭环回归测试", () => {
     assert.ok(stderrLog.includes("evil-link.log"));
   });
 
-  it("P0-1: 导出受保护策略快照应包含 skills/verify/run.sh 且赋予可执行权限", () => {
+  it("P0-1: exported policy snapshot includes executable skills/verify/run.sh", () => {
     const repoDir = join(tmpDir, "verify-repo");
     const policyDir = join(tmpDir, "policy-snap");
     mkdirSync(join(repoDir, "skills/verify"), { recursive: true });
@@ -96,7 +96,7 @@ describe("运行时 P0 安全与闭环回归测试", () => {
       archiveRootDir: join(tmpDir, "archive"),
       trustedRef: "main",
     });
-    // 调用内部快照导出方法验证真实文件与权限位
+    // Invoke internal snapshot exporter to verify real file contents and executable mode.
     (runner as unknown as { exportTrustedPolicySnapshot(dir: string): void }).exportTrustedPolicySnapshot(
       policyDir
     );
@@ -105,7 +105,7 @@ describe("运行时 P0 安全与闭环回归测试", () => {
     assert.ok((statSync(exported).mode & 0o111) !== 0);
   });
 
-  it("P0-2: 发布控制器应向飞书卡片透传 headSha，并拒绝非 AWAITING_HUMAN 状态的重复恢复", async () => {
+  it("P0-2: release controller passes headSha to cards and rejects duplicate resumes outside AWAITING_HUMAN", async () => {
     const store = new SqliteStateStore(join(tmpDir, "state.db"));
     try {
       store.upsertTask({
@@ -171,7 +171,7 @@ describe("运行时 P0 安全与闭环回归测试", () => {
       const resumeRes = await ctrl.resumeRelease(input, "alice");
       assert.equal(resumeRes.status, "PROMOTED");
 
-      // 二次重复恢复应被持久化状态校验拒绝
+      // Second resume must be rejected by persisted state check.
       await assert.rejects(() => ctrl.resumeRelease(input, "alice"), /AWAITING_HUMAN/);
       assert.equal(deployCalls, 2);
     } finally {
@@ -179,7 +179,7 @@ describe("运行时 P0 安全与闭环回归测试", () => {
     }
   });
 
-  it("P0-3: CI 报告缺失或为空应按 Fail-Closed 抛错，且双轨评审阻断项应阻断门禁", async () => {
+  it("P0-3: missing or empty CI reports fail closed, and dual-review blockers block the gate", async () => {
     const secPolicy = {
       scanner_mapping: {
         gitleaks: { default: "Important" },
@@ -246,9 +246,9 @@ anti_tamper: { test_file_patterns: ["**/*.test.ts"], block_test_file_deletion: t
             severity: "Important",
             file: "src/a.ts",
             line: 1,
-            title: "空指针解引用",
+            title: "Null pointer dereference",
             evidence: "x",
-            suggestion: "增加判空",
+            suggestion: "Add null check",
           },
         ],
         nitFindings: [],
@@ -272,6 +272,6 @@ anti_tamper: { test_file_patterns: ["**/*.test.ts"], block_test_file_deletion: t
 
     assert.equal(res.passed, false);
     assert.equal(res.blockingReviewFindings.length, 1);
-    assert.ok(res.summaryMarkdown.includes("双轨 AI 评审阻断项"));
+    assert.ok(res.summaryMarkdown.includes("Dual-Track AI Review Blockers"));
   });
 });

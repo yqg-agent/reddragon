@@ -11,7 +11,7 @@ import {
 import { SqliteStateStore } from "../src/store/sqlite-store.js";
 import type { EscalationCardPayload, HumanNotifier } from "../src/types.js";
 
-describe("ArtifactReleaseController 持续探活、恢复与回滚测试", () => {
+describe("ArtifactReleaseController sustained probing, resume, and rollback", () => {
   let tempDir: string;
   let store: SqliteStateStore;
   let cards: EscalationCardPayload[];
@@ -48,11 +48,11 @@ describe("ArtifactReleaseController 持续探活、恢复与回滚测试", () =>
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it("单次 HTTP 毛刺不误回滚，Staging 稳定后挂起，resumeRelease 放行生产成功", async () => {
+  it("does not roll back on single HTTP blip, pauses after staging, and promotes on resumeRelease", async () => {
     const deployed: string[] = [];
     const rolledBack: string[] = [];
     const probes: HealthProbeResult[] = [
-      { httpHealthy: false, smokeHealthy: true, podRestartsIn5m: 0, detail: "瞬时抖动" },
+      { httpHealthy: false, smokeHealthy: true, podRestartsIn5m: 0, detail: "transient blip" },
       { httpHealthy: true, smokeHealthy: true, podRestartsIn5m: 0 },
       { httpHealthy: true, smokeHealthy: true, podRestartsIn5m: 0 },
       { httpHealthy: true, smokeHealthy: true, podRestartsIn5m: 0 },
@@ -99,7 +99,7 @@ describe("ArtifactReleaseController 持续探活、恢复与回滚测试", () =>
     assert.deepEqual(deployed, ["staging:sha256:new", "production:sha256:new"]);
   });
 
-  it("HTTP 连续 3 次失败触发自动回滚并产出 Eval 与 observe 规则草案", async () => {
+  it("rolls back after 3 consecutive HTTP failures and emits eval and observe checklist drafts", async () => {
     const rolledBack: string[] = [];
     const driver: ReleaseDriver = {
       deploy: async () => {},
@@ -140,7 +140,7 @@ describe("ArtifactReleaseController 持续探活、恢复与回滚测试", () =>
     assert.equal(res.suggestedChecklistRule?.status, "observe");
   });
 
-  it("Staging 或生产部署抛错时不得卡死 RUNNING，应脱敏触发回滚告警", async () => {
+  it("leaves RUNNING and sends redacted rollback alert when staging or prod deploy throws", async () => {
     const rolledBack: string[] = [];
     const driver: ReleaseDriver = {
       deploy: async ({ env }) => {
@@ -177,7 +177,7 @@ describe("ArtifactReleaseController 持续探活、恢复与回滚测试", () =>
     assert.ok(!res.rollbackReason?.includes("sk-123456"));
     assert.equal(cards[0]?.trigger, "CANARY_ROLLBACK_TRIGGERED");
 
-    // 模拟生产部署失败且回滚自身也抛错：仍须离开 RUNNING 并在卡片注明回滚失败
+    // Simulate prod deploy failing and rollback throwing too: must still exit RUNNING and note rollback error.
     store.upsertRelease({
       release_id: "rel-prod-err",
       task_id: "RD-REL-1",
@@ -216,6 +216,6 @@ describe("ArtifactReleaseController 持续探活、恢复与回滚测试", () =>
     );
     assert.equal(prodRes.status, "ROLLED_BACK");
     assert.equal(store.getRelease("rel-prod-err")?.status, "ROLLED_BACK");
-    assert.ok(cards[1]?.summary.includes("自动回滚异常"));
+    assert.ok(cards[1]?.summary.includes("auto-rollback errored"));
   });
 });

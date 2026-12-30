@@ -82,7 +82,7 @@ const POLICY: RiskPolicyConfig = {
   },
 };
 
-describe("createFeishuCallbackServer HTTP 服务测试", () => {
+describe("createFeishuCallbackServer HTTP server", () => {
   let tempDir: string;
   let store: SqliteStateStore;
 
@@ -96,7 +96,7 @@ describe("createFeishuCallbackServer HTTP 服务测试", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it("支持 /healthz 探活、合法签名回调与超大请求体 413 拒绝", async () => {
+  it("supports /healthz probe, signed callbacks, and 413 rejection for oversized bodies", async () => {
     const now = Math.floor(Date.now() / 1000);
     const handler = new FeishuCallbackHandler({
       encryptKey: "enc_k",
@@ -133,7 +133,7 @@ describe("createFeishuCallbackServer HTTP 服务测试", () => {
       assert.equal(chal.status, 200);
       assert.deepEqual(await chal.json(), { challenge: "c123" });
 
-      // 超大请求体被 413 拦截
+      // Oversized payload is rejected with HTTP 413.
       const big = await fetch(`${base}/feishu/callback`, {
         method: "POST",
         body: "x".repeat(1024),

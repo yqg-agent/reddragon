@@ -41,8 +41,8 @@ const SEC_POLICY: SecurityPolicyConfig = {
   },
 };
 
-describe("CompliantGatewayReviewClient 合规网关客户端测试", () => {
-  it("拒绝未在白名单内的模型且不发起任何网络请求", async () => {
+describe("CompliantGatewayReviewClient", () => {
+  it("rejects non-allowlisted models without making any network request", async () => {
     let called = false;
     const client = new CompliantGatewayReviewClient({
       baseUrl: "http://reddragon-llm-gateway:8080",
@@ -62,12 +62,12 @@ describe("CompliantGatewayReviewClient 合规网关客户端测试", () => {
           userPrompt: "usr",
           timeoutMs: 1000,
         }),
-      /合规拦截/
+      /Compliance block/i
     );
     assert.equal(called, false);
   });
 
-  it("正确解析代码块包裹的 JSON 并禁止跟随重定向", async () => {
+  it("parses fenced JSON responses and disables redirect following", async () => {
     let capturedRedirect: RequestRedirect | undefined;
     const client = new CompliantGatewayReviewClient({
       baseUrl: "http://reddragon-llm-gateway:8080/",
@@ -95,7 +95,7 @@ describe("CompliantGatewayReviewClient 合规网关客户端测试", () => {
     assert.deepEqual(parseJsonContent<{ a: number }>("{\"a\":1}"), { a: 1 });
   });
 
-  it("超时与 HTTP 错误消息必须经过脱敏", async () => {
+  it("redacts secrets from timeout and HTTP error messages", async () => {
     const errClient = new CompliantGatewayReviewClient({
       baseUrl: "http://reddragon-llm-gateway:8080",
       apiKey: "secret-key",
@@ -139,11 +139,11 @@ describe("CompliantGatewayReviewClient 合规网关客户端测试", () => {
           userPrompt: "usr",
           timeoutMs: 30,
         }),
-      /超时/
+      /timed out/i
     );
   });
 
-  it("支持按 model_id 路由到不同端点（云端带 Key / 本地 oMLX 免 Key）", async () => {
+  it("routes requests per model_id (cloud with API key / local oMLX without key)", async () => {
     const calls: Array<{ url: string; auth?: string }> = [];
     const prevKey = process.env.TEST_ZHIPU_KEY;
     process.env.TEST_ZHIPU_KEY = "zhipu-test-key";

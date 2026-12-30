@@ -30,7 +30,7 @@ function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf-8" }).trim();
 }
 
-describe("P0 安全漏洞回归测试", () => {
+describe("P0 security vulnerability regressions", () => {
   let tmpDir: string;
   let store: SqliteStateStore;
 
@@ -132,7 +132,7 @@ describe("P0 安全漏洞回归测试", () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("P0-1: 第 2 轮仅改无关文件时，未修复的历史阻断项仍应阻断，且安全评审必须审全量 Diff", async () => {
+  it("P0-1: round 2 unrelated edit still blocks on open prior blockers and security review sees full diff", async () => {
     git(tmpDir, ["init", "-b", "main"]);
     git(tmpDir, ["config", "user.email", "t@rd.dev"]);
     git(tmpDir, ["config", "user.name", "Tester"]);
@@ -142,13 +142,13 @@ describe("P0 安全漏洞回归测试", () => {
     git(tmpDir, ["commit", "-m", "base"]);
     const baseSha = git(tmpDir, ["rev-parse", "HEAD"]);
 
-    // Commit 1 引入安全隐患
+    // Commit 1 introduces a security defect.
     writeFileSync(join(tmpDir, "app.ts"), "export const run = (x: string) => eval(x);\n");
     git(tmpDir, ["add", "."]);
     git(tmpDir, ["commit", "-m", "vuln"]);
     const sha1 = git(tmpDir, ["rev-parse", "HEAD"]);
 
-    // Commit 2 仅改无关文档试图绕过增量复审
+    // Commit 2 edits an unrelated doc to try bypassing incremental review.
     writeFileSync(join(tmpDir, "notes.txt"), "harmless comment\n");
     git(tmpDir, ["add", "."]);
     git(tmpDir, ["commit", "-m", "bypass attempt"]);
@@ -160,9 +160,9 @@ describe("P0 安全漏洞回归测试", () => {
       severity: "Important",
       file: "app.ts",
       line: 1,
-      title: "eval 命令注入",
+      title: "eval command injection",
       evidence: "eval(x)",
-      suggestion: "移除 eval",
+      suggestion: "Remove eval",
     };
 
     let securitySawEval = false;
@@ -174,11 +174,11 @@ describe("P0 安全漏洞回归测试", () => {
         systemPrompt: string;
         userPrompt: string;
       }): Promise<T> => {
-        if (systemPrompt.includes("独立安全审计专家")) {
+        if (systemPrompt.includes("independent security audit specialist")) {
           securitySawEval = userPrompt.includes("eval(x)");
           return { findings: [] } as T;
         }
-        if (systemPrompt.includes("历史缺陷回归核验员")) {
+        if (systemPrompt.includes("historical defect regression verifier")) {
           return { unresolved: [prevBlocker] } as T;
         }
         return { findings: [], verified: [] } as T;
@@ -210,7 +210,7 @@ describe("P0 安全漏洞回归测试", () => {
     assert.equal(report.passed, false);
     assert.ok(report.blockingFindings.some((f) => f.fingerprint === prevBlocker.fingerprint));
 
-    // 若核验模型返回非法结构（缺失 unresolved 数组），保守按未修复处理
+    // If verifier returns malformed JSON (missing unresolved array), conservatively keep blockers open.
     const badEngine = new DualReviewEngine({
       llm: { completeJson: async <T>() => ({}) as T },
       bugScannerModelId: "coder-a",
@@ -234,7 +234,7 @@ describe("P0 安全漏洞回归测试", () => {
     assert.ok(badReport.blockingFindings.some((f) => f.fingerprint === prevBlocker.fingerprint));
   });
 
-  it("P0-1: 状态机在第 2 轮调用 runDualReview 时必须透传上一轮结构化阻断项", async () => {
+  it("P0-1: state machine passes prior structured blockers to runDualReview on round 2", async () => {
     git(tmpDir, ["init", "-b", "main"]);
     git(tmpDir, ["config", "user.email", "t@rd.dev"]);
     git(tmpDir, ["config", "user.name", "Tester"]);
@@ -242,7 +242,7 @@ describe("P0 安全漏洞回归测试", () => {
     git(tmpDir, ["add", "."]);
     git(tmpDir, ["commit", "-m", "base"]);
     const baseSha = git(tmpDir, ["rev-parse", "HEAD"]);
-    // 模拟真实代码变更（空 Diff 会被宿主机防线升级人工）
+    // Simulate a real code change (empty diff escalates via empty-diff guard).
     writeFileSync(join(tmpDir, "notes.txt"), "changed\n");
     git(tmpDir, ["add", "."]);
     git(tmpDir, ["commit", "-m", "task change"]);
@@ -294,7 +294,7 @@ describe("P0 安全漏洞回归测试", () => {
     assert.deepEqual(seenPrev[1], [blocker]);
   });
 
-  it("P0-2: 异常升级卡片不渲染 APPROVE 按钮，且回调层拒绝 ESCALATED 状态审批", async () => {
+  it("P0-2: escalation cards omit APPROVE button and callback rejects approvals in ESCALATED state", async () => {
     const notifier = new FeishuAppNotifier({ appId: "a", appSecret: "s", receiveId: "c" });
     const card = notifier.buildCard(
       "card-1",
@@ -303,14 +303,14 @@ describe("P0 安全漏洞回归测试", () => {
         riskLevel: "L1",
         trigger: "TEST_TAMPERING_DETECTED",
         headSha: "abc123",
-        summary: "检测到弱化测试",
-        details: ["新增 it.skip"],
+        summary: "Test weakening detected",
+        details: ["Added it.skip"],
       },
       "ACTIVE"
     );
     assert.ok(!JSON.stringify(card).includes('"action":"APPROVE"'));
 
-    // 常规审批卡片应正常保留 APPROVE 按钮
+    // Regular approval cards still render the APPROVE button.
     const normalCard = notifier.buildCard(
       "card-2",
       {
@@ -318,7 +318,7 @@ describe("P0 安全漏洞回归测试", () => {
         riskLevel: "L1",
         trigger: "APPROVAL_REQUIRED",
         headSha: "abc123",
-        summary: "等待审批",
+        summary: "Awaiting approval",
         details: [],
       },
       "ACTIVE"
@@ -378,7 +378,7 @@ describe("P0 安全漏洞回归测试", () => {
     assert.equal(store.getTask("RD-1")?.state, "ESCALATED");
   });
 
-  it("P0-5: L2 高风险审批禁止两名同角色 module_owner 凑票绕过 security_or_arch_lead", async () => {
+  it("P0-5: L2 approval rejects two module_owners substituting for security_or_arch_lead", async () => {
     store.upsertTask({
       task_id: "RD-L2",
       repo: "yqg-agent/reddragon",
@@ -433,19 +433,19 @@ describe("P0 安全漏洞回归测试", () => {
       });
     };
 
-    // 两名 module_owner 均同意：总票数=2，但缺少 security_or_arch_lead，不得放行
+    // Two module_owners approved (2 votes), but security_or_arch_lead is still missing.
     await sendApprove("e1", "ou_m1");
     await sendApprove("e2", "ou_m2");
     assert.equal(mergeCalled, 0);
     assert.equal(store.getTask("RD-L2")?.state, "HUMAN_GATE");
 
-    // 安全负责人同意后才放行进入 MERGE_QUEUE
+    // Advances to MERGE_QUEUE only after security lead approves.
     await sendApprove("e3", "ou_sec");
     assert.equal(mergeCalled, 1);
     assert.equal(store.getTask("RD-L2")?.state, "MERGE_QUEUE");
   });
 
-  it("非审批动作校验状态机边界与角色权限", async () => {
+  it("non-approval actions enforce state-machine boundaries and role permissions", async () => {
     const handler = new FeishuCallbackHandler({
       encryptKey: "secret-key",
       store,
@@ -503,7 +503,7 @@ describe("P0 安全漏洞回归测试", () => {
       });
     };
 
-    // 1. 终态 COMPLETED / 入队态 MERGE_QUEUE 不得被旧卡片改写
+    // 1. Terminal COMPLETED / queued MERGE_QUEUE states cannot be overwritten by stale cards.
     upsert("RD-DONE", "COMPLETED");
     await sendAction("a-done-1", "ou_owner", "RD-DONE", "sha-act", "CLOSE_PR");
     assert.equal(store.getTask("RD-DONE")?.state, "COMPLETED");
@@ -514,14 +514,14 @@ describe("P0 安全漏洞回归测试", () => {
     await sendAction("a-mq-1", "ou_owner", "RD-MQ", "sha-act", "TAKE_OVER");
     assert.equal(store.getTask("RD-MQ")?.state, "MERGE_QUEUE");
 
-    // 2. 无对应角色的已映射账号不得越权触发返工/接管/关闭
+    // 2. Mapped user without required role cannot trigger rework/takeover/close.
     upsert("RD-ESC", "ESCALATED");
     await sendAction("a-role-1", "ou_viewer", "RD-ESC", "sha-act", "CLOSE_PR");
     assert.equal(store.getTask("RD-ESC")?.state, "ESCALATED");
     await sendAction("a-role-2", "ou_viewer", "RD-ESC", "sha-act", "REQUEST_REWORK");
     assert.equal(store.getTask("RD-ESC")?.state, "ESCALATED");
 
-    // 3. 授权角色在 ESCALATED 状态下可正常触发返工与人工接管
+    // 3. Authorized role may trigger rework or takeover while in ESCALATED state.
     await sendAction("a-ok-1", "ou_owner", "RD-ESC", "sha-act", "REQUEST_REWORK");
     assert.equal(store.getTask("RD-ESC")?.state, "REVIEW_FIX");
 

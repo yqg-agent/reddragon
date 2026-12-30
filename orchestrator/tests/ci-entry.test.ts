@@ -123,7 +123,7 @@ trigger_auth:
   daily_budget_usd: 100.0
 `;
 
-describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
+describe("ci-entry dual-workspace gate and security report merging", () => {
   let trustedDir: string;
   let prDir: string;
   let reportDir: string;
@@ -154,7 +154,7 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     rmSync(reportDir, { recursive: true, force: true });
   });
 
-  it("归并 Gitleaks / Semgrep 报告，发现高危时直接阻断", async () => {
+  it("merges Gitleaks / Semgrep reports and blocks on high-severity findings", async () => {
     const gitleaksPath = join(reportDir, "gitleaks.json");
     const semgrepPath = join(reportDir, "semgrep.json");
     writeFileSync(
@@ -193,7 +193,7 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.ok(res.summaryMarkdown.includes("BLOCKED"));
   });
 
-  it("无安全告警且未触碰受保护路径时通过，非可信作者 L0 升为 L1", async () => {
+  it("passes with no security alerts or protected-path edits and escalates untrusted L0 to L1", async () => {
     const res = await runCiGate({
       prRepoDir: prDir,
       trustedRepoDir: trustedDir,
@@ -207,10 +207,10 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.ok(res.summaryMarkdown.includes("PASS"));
   });
 
-  it("维护者非 agent/* PR 触碰受保护路径升 L2 并置顶告警；agent/* 与非可信作者维持硬阻断", async () => {
+  it("escalates maintainer non-agent/* protected-path PRs to L2 with warning; hard-blocks agent/* and untrusted authors", async () => {
     const protSha = commitFile(prDir, "policies/risk-policy.yaml", "schema_version: '2.1'\n", "modify policy");
 
-    // 1. 维护者人工分支 -> 强制升 L2 + 置顶警告，交由 CODEOWNER 审批（passed=true）
+    // 1. Maintainer human branch -> escalate to L2 + pinned warning for CODEOWNER review (passed=true).
     const maintainerRes = await runCiGate({
       prRepoDir: prDir,
       trustedRepoDir: trustedDir,
@@ -223,9 +223,9 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.equal(maintainerRes.passed, true);
     assert.equal(maintainerRes.riskLevel, "L2");
     assert.equal(maintainerRes.protectedPathsTouched.length, 1);
-    assert.ok(maintainerRes.summaryMarkdown.includes("受保护路径变更警告"));
+    assert.ok(maintainerRes.summaryMarkdown.includes("Protected Path Warning"));
 
-    // 2. agent/* 自动分支 -> 即使 trustedAuthor=true 也依然硬阻断（exit 10）
+    // 2. agent/* branch -> still hard-blocked (exit 10) even when trustedAuthor=true.
     const agentRes = await runCiGate({
       prRepoDir: prDir,
       trustedRepoDir: trustedDir,
@@ -238,7 +238,7 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.equal(agentRes.passed, false);
     assert.equal(agentRes.exitCode, 10);
 
-    // 3. 非可信作者 -> 依然硬阻断（exit 10）
+    // 3. Untrusted author -> still hard-blocked (exit 10).
     const untrustedRes = await runCiGate({
       prRepoDir: prDir,
       trustedRepoDir: trustedDir,
@@ -252,10 +252,10 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.equal(untrustedRes.exitCode, 10);
   });
 
-  it("个人仓 trusted_authors.users 可精确放行同仓人类维护者，但 Fork / agent/* / Bot 仍硬阻断", async () => {
+  it("allows same-repo human maintainers in trusted_authors.users while hard-blocking forks, agent/*, and bots", async () => {
     const protectedHead = commitFile(prDir, "AGENTS.md", "# updated\n", "touch protected");
 
-    // 同仓白名单登录名（即使 author_association 为 COLLABORATOR -> trustedAuthor=false）允许升 L2
+    // Same-repo allowlisted login escalates to L2 even when author_association is COLLABORATOR (trustedAuthor=false).
     const allowedRes = await runCiGate({
       prRepoDir: prDir,
       trustedRepoDir: trustedDir,
@@ -268,9 +268,9 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     });
     assert.equal(allowedRes.passed, true);
     assert.equal(allowedRes.riskLevel, "L2");
-    assert.ok(allowedRes.summaryMarkdown.includes("可信作者：是"));
+    assert.ok(allowedRes.summaryMarkdown.includes("Trusted Author: Yes"));
 
-    // 外部 Fork PR 即使同名也不放行
+    // External fork PR is blocked even with a matching login.
     const forkRes = await runCiGate({
       prRepoDir: prDir,
       trustedRepoDir: trustedDir,
@@ -284,7 +284,7 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.equal(forkRes.passed, false);
     assert.equal(forkRes.exitCode, 10);
 
-    // agent/* 自动分支即使同名也不放行
+    // agent/* branch is blocked even with a matching login.
     const agentRes = await runCiGate({
       prRepoDir: prDir,
       trustedRepoDir: trustedDir,
@@ -299,7 +299,7 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.equal(agentRes.passed, false);
     assert.equal(agentRes.exitCode, 10);
 
-    // Bot 账号即使误入名单也不放行
+    // Bot account is blocked even if listed.
     const botRes = await runCiGate({
       prRepoDir: prDir,
       trustedRepoDir: trustedDir,
@@ -314,8 +314,8 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.equal(botRes.exitCode, 10);
   });
 
-  it("PR 三点 Diff 允许滞后分支/外部 Fork（main 已前进），无共同祖先的孤儿历史仍硬阻断", async () => {
-    // 从 baseSha 切出滞后 PR 分支，再让 main 前进一步制造分叉历史
+  it("allows stale branches/forks with three-dot diff while hard-blocking orphan histories without a merge-base", async () => {
+    // Fork a stale PR branch from baseSha, then advance main to diverge histories.
     git(prDir, ["checkout", "-b", "fork-branch", baseSha]);
     const forkHead = commitFile(prDir, "doc/fork-doc.md", "fork\n", "fork change");
     git(prDir, ["checkout", "main"]);
@@ -332,9 +332,9 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     });
     assert.equal(forkRes.passed, true);
     assert.equal(forkRes.riskLevel, "L1");
-    assert.ok(forkRes.summaryMarkdown.includes("1 个文件"));
+    assert.ok(forkRes.summaryMarkdown.includes("1 file(s)"));
 
-    // 孤儿提交（无共同 merge-base）仍必须硬阻断
+    // Orphan commits with no common merge-base must still be hard-blocked.
     git(prDir, ["checkout", "--orphan", "orphan-branch"]);
     git(prDir, ["rm", "-rf", "."]);
     const orphanHead = commitFile(prDir, "doc/orphan.md", "orphan\n", "orphan commit");
@@ -352,7 +352,7 @@ describe("ci-entry 双工作区隔离门禁与安全报告归并测试", () => {
     assert.ok(orphanRes.summaryMarkdown.includes("merge-base"));
   });
 
-  it("buildCiDualReviewFromEnv 在未配置凭证时跳过，配置后自动构造双轨评审引擎", () => {
+  it("buildCiDualReviewFromEnv skips when credentials are unset and builds engine when configured", () => {
     const mockPolicy = {
       schema_version: "2.1",
       data_residency: {

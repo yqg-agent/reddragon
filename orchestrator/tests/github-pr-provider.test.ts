@@ -22,7 +22,7 @@ function jsonResp(body: unknown, status = 200, headers: Record<string, string> =
   });
 }
 
-describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => {
+describe("github-pr zero-infra approval and cross-round loop guard", () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -33,7 +33,7 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("mode: team 严格执行 Commit SHA 绑定、禁自批/Bot 与 L2 双人双角色隔离", async () => {
+  it("mode: team enforces commit SHA binding, no self/bot approval, and L2 dual-role separation", async () => {
     const sha = "a".repeat(40);
     const approvers: ApproversConfig = {
       schema_version: "1.0",
@@ -44,13 +44,13 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
       },
     };
 
-    // 仅 alice 一人批准（即使她同时拥有两个角色），仍必须拦截
+    // Alice alone must be rejected even if she holds both roles.
     const singleFetch: typeof fetch = async () =>
       jsonResp([
         { user: { login: "alice", type: "User" }, state: "APPROVED", commit_id: sha, submitted_at: "2026-01-01T00:00:00Z" },
         { user: { login: "bot-ci", type: "Bot" }, state: "APPROVED", commit_id: sha, submitted_at: "2026-01-01T00:00:01Z" },
         { user: { login: "author", type: "User" }, state: "APPROVED", commit_id: sha, submitted_at: "2026-01-01T00:00:02Z" },
-        { user: { login: "charlie", type: "User" }, state: "APPROVED", commit_id: "b".repeat(40), submitted_at: "2026-01-01T00:00:03Z" }, // 过时 SHA
+        { user: { login: "charlie", type: "User" }, state: "APPROVED", commit_id: "b".repeat(40), submitted_at: "2026-01-01T00:00:03Z" }, // stale SHA
       ]);
 
     const res1 = await evaluateGithubPrApprovals({
@@ -66,7 +66,7 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
     assert.equal(res1.approved, false);
     assert.deepEqual(res1.validApprovers, ["alice"]);
 
-    // alice + charlie 对同一 Commit SHA 批准 -> 通过（alice 覆盖 module_owner，charlie 覆盖 security_or_arch_lead）
+    // Alice + Charlie approving the same commit SHA passes (distinct roles).
     const dualFetch: typeof fetch = async () =>
       jsonResp([
         { user: { login: "alice", type: "User" }, state: "APPROVED", commit_id: sha, submitted_at: "2026-01-01T00:00:00Z" },
@@ -86,7 +86,7 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
     assert.deepEqual(res2.missingRoles, []);
   });
 
-  it("mode: solo 支持 [SOLO_CONFIRMED] 凭证核验并拦截确定性阻断豁免与 TOCTOU", async () => {
+  it("mode: solo verifies [SOLO_CONFIRMED] credentials and blocks deterministic waivers and TOCTOU", async () => {
     const sha = "c".repeat(40);
     const approvers: ApproversConfig = {
       schema_version: "1.0",
@@ -95,7 +95,7 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
       solo_policy: { maintainer: "yqghlx", allow_l2_single_human_confirm: true },
     };
 
-    // 1. 拒绝豁免 [BLOCKED:DETERMINISTIC]
+    // 1. Refuse waiving [BLOCKED:DETERMINISTIC].
     const blockedFetch: typeof fetch = async (url) => {
       const u = String(url);
       if (u.endsWith("/pulls/9")) return jsonResp({ head: { sha } });
@@ -110,13 +110,13 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
       actor: "yqghlx",
       prNumber: 9,
       headSha: sha,
-      reason: "我已经仔细复核过此次变更",
+      reason: "I have carefully reviewed this change",
       approvers,
     });
     assert.equal(denied.ok, false);
-    assert.match(denied.message, /严禁豁免/);
+    assert.match(denied.message, /\[BLOCKED:DETERMINISTIC\]/);
 
-    // 2. 正常确认并写入不可变凭证 + evaluate 通过
+    // 2. Normal confirmation writes immutable credential and passes evaluation.
     let wroteCheckRun = false;
     let reran = false;
     const okFetch: typeof fetch = async (url, init) => {
@@ -149,7 +149,7 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
       actor: "yqghlx",
       prNumber: 9,
       headSha: sha,
-      reason: "已完成人工安全复核确认",
+      reason: "Manual security review completed and confirmed",
       approvers,
       failedGateRunId: 99,
     });
@@ -171,7 +171,7 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
     assert.equal(evalRes.soloConfirmed, true);
   });
 
-  it("真实 API 链路精确仅计入 [BLOCKED:REVIEW]+sig 且遇低 rate limit 安全截断", async () => {
+  it("counts only [BLOCKED:REVIEW]+sig via real API chain and stops safely on low rate limit", async () => {
     const sig = computeFilesSig(["src/b.ts", "src/a.ts"]);
     assert.equal(sig, computeFilesSig(["src/a.ts", "src/b.ts"]));
     assert.equal(formatCheckRunTitle("[BLOCKED:REVIEW]", sig), `[BLOCKED:REVIEW][sig:${sig}]`);
@@ -183,7 +183,7 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
           {
             workflow_runs: [
               { head_sha: "sha1", conclusion: "failure", actor: { login: "alice" }, pull_requests: [{ number: 5 }] },
-              { head_sha: "sha1", conclusion: "failure", actor: { login: "alice" }, pull_requests: [{ number: 5 }] }, // 重复 rerun 去重
+              { head_sha: "sha1", conclusion: "failure", actor: { login: "alice" }, pull_requests: [{ number: 5 }] }, // duplicate rerun deduped
               { head_sha: "sha2", conclusion: "failure", actor: { login: "alice" }, pull_requests: [{ number: 5 }] },
               { head_sha: "sha3", conclusion: "failure", actor: { login: "alice" }, pull_requests: [{ number: 5 }] },
               { head_sha: "sha4", conclusion: "failure", actor: { login: "alice" }, pull_requests: [{ number: 5 }] },
@@ -211,10 +211,10 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
         return jsonResp(
           { check_runs: [{ app: { id: GITHUB_ACTIONS_APP_ID }, output: { title: `[BLOCKED:DETERMINISTIC][sig:${sig}]` } }] },
           200,
-          { "x-ratelimit-remaining": "50" } // 低于 100 应触发截断，不再查 sha4
+          { "x-ratelimit-remaining": "50" } // below 100 triggers truncation before sha4
         );
       }
-      throw new Error(`不应请求已被限流保护截断的 URL: ${u}`);
+      throw new Error(`Should not query URL truncated by rate limit guard: ${u}`);
     };
 
     const res = await countReviewFixRoundsFromGithub({
@@ -229,7 +229,7 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
     assert.equal(res.rateLimited, true);
   });
 
-  it("HTTP 403 只读 Token 自动降级至 Step Summary，不引发异常", async () => {
+  it("falls back to Step Summary on HTTP 403 read-only token without throwing", async () => {
     const res = await publishCheckRunWith403Fallback({
       ctx: {
         repo: "org/repo",
@@ -240,7 +240,7 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
       headSha: "d".repeat(40),
       conclusion: "failure",
       title: "[BLOCKED:REVIEW][sig:11112222]",
-      summary: "详情",
+      summary: "details",
     });
     assert.equal(res.ok, false);
     assert.equal(res.downgraded403, true);
@@ -252,8 +252,8 @@ describe("github-pr 零基础设施审批与跨轮次防死循环协议", () => 
       riskLevel: "L1",
       trigger: "APPROVAL_REQUIRED",
       headSha: "d".repeat(40),
-      summary: "等待审核",
-      details: ["详情 1"],
+      summary: "Awaiting review",
+      details: ["Detail 1"],
     });
     const content = readFileSync(summaryPath, "utf-8");
     assert.ok(content.includes("RD-GH-1"));

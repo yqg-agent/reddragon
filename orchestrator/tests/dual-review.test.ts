@@ -147,7 +147,7 @@ const SEC_POLICY: SecurityPolicyConfig = {
   },
 };
 
-describe("DualReviewEngine 双轨评审与收敛测试", () => {
+describe("DualReviewEngine dual-track review and convergence", () => {
   let repoDir: string;
   let baseSha: string;
 
@@ -160,7 +160,7 @@ describe("DualReviewEngine 双轨评审与收敛测试", () => {
     baseSha = commitFile(
       repoDir,
       "policies/reliability-checklist.yaml",
-      `rules:\n  - id: REL-HTTP\n    title: HTTP 超时\n    severity: Important\n    triggers:\n      paths: ["orchestrator/**"]\n      diff_regex: "fetch\\\\("\n    check: "必须设置超时"\n`,
+      `rules:\n  - id: REL-HTTP\n    title: HTTP timeout\n    severity: Important\n    triggers:\n      paths: ["orchestrator/**"]\n      diff_regex: "fetch\\\\("\n    check: "Must configure an explicit timeout"\n`,
       "add checklist"
     );
   });
@@ -169,7 +169,7 @@ describe("DualReviewEngine 双轨评审与收敛测试", () => {
     rmSync(repoDir, { recursive: true, force: true });
   });
 
-  it("可靠性清单按单文件粒度匹配，避免跨文件误报", () => {
+  it("matches reliability checklist rules per file to prevent cross-file false positives", () => {
     const engine = new DualReviewEngine({
       llm: { completeJson: async <T>() => ({}) as T },
       bugScannerModelId: "onprem-qwen",
@@ -190,7 +190,7 @@ describe("DualReviewEngine 双轨评审与收敛测试", () => {
       [
         {
           id: "REL-HTTP",
-          title: "HTTP 超时",
+          title: "HTTP timeout",
           severity: "Important",
           triggers: { paths: ["orchestrator/**"], diff_regex: "fetch\\(" },
           check: "timeout",
@@ -201,7 +201,7 @@ describe("DualReviewEngine 双轨评审与收敛测试", () => {
     assert.deepEqual(matched, []);
   });
 
-  it("第 2 轮仅审增量 Diff，过滤已忽略 fingerprint，并严格限制 Nit 上限为 3", async () => {
+  it("reviews incremental diff on round 2+, filters ignored fingerprints, and caps Nits at 3", async () => {
     const round1Sha = commitFile(repoDir, "src/a.ts", "export const a = 1;\n", "round1");
     const round2Sha = commitFile(repoDir, "src/b.ts", "export const b = 2;\n", "round2");
     const bugPrompts: string[] = [];
@@ -209,15 +209,15 @@ describe("DualReviewEngine 双轨评审与收敛测试", () => {
 
     const llm: LlmReviewClient = {
       completeJson: async <T>(params: { model: string; systemPrompt: string; userPrompt: string }) => {
-        if (params.systemPrompt.includes("独立安全审计专家")) {
+        if (params.systemPrompt.includes("independent security audit specialist")) {
           securityPrompts.push(params.userPrompt);
         } else {
           bugPrompts.push(params.userPrompt);
         }
-        if (params.systemPrompt.includes("复核员")) {
+        if (params.systemPrompt.includes("skeptical review verifier")) {
           return {
             verified: [
-              { fingerprint: "ignored-1", track: "BUG", severity: "Important", file: "src/b.ts", line: 1, title: "旧问题" },
+              { fingerprint: "ignored-1", track: "BUG", severity: "Important", file: "src/b.ts", line: 1, title: "Old issue" },
               { fingerprint: "nit-1", track: "BUG", severity: "Nit", file: "src/b.ts", line: 1, title: "n1" },
               { fingerprint: "nit-2", track: "BUG", severity: "Nit", file: "src/b.ts", line: 1, title: "n2" },
               { fingerprint: "nit-3", track: "BUG", severity: "Nit", file: "src/b.ts", line: 1, title: "n3" },
@@ -257,7 +257,7 @@ describe("DualReviewEngine 双轨评审与收敛测试", () => {
     assert.equal(report.incremental, true);
     assert.equal(report.passed, true);
     assert.equal(report.nitFindings.length, 3);
-    // P0-1 契约：Track A（Bug/Voter）仅审增量 Diff，Track B（安全语义评审）始终审全量 Diff
+    // P0-1 contract: Track A (Bug/Voter) inspects incremental diff; Track B (security review) always inspects full diff.
     assert.ok(bugPrompts.every((p) => !p.includes("export const a = 1")));
     assert.ok(bugPrompts.some((p) => p.includes("export const b = 2")));
     assert.ok(
@@ -267,7 +267,7 @@ describe("DualReviewEngine 双轨评审与收敛测试", () => {
     );
   });
 
-  it("确定性安全工具告警不受 Voter 丢弃且始终阻断，同厂商模型配对抛出合规错误", async () => {
+  it("never lets Voter drop deterministic security findings and rejects same-vendor pairs", async () => {
     const headSha = commitFile(repoDir, "src/sec.ts", "export const s = 1;\n", "sec");
     const toolFinding: ReviewFinding = {
       fingerprint: "gitleaks:1",
@@ -275,9 +275,9 @@ describe("DualReviewEngine 双轨评审与收敛测试", () => {
       severity: "Important",
       file: "src/sec.ts",
       line: 1,
-      title: "检测到硬编码密钥",
+      title: "Hardcoded secret detected",
       evidence: "mock",
-      suggestion: "移除密钥",
+      suggestion: "Remove secret",
     };
 
     const badEngine = new DualReviewEngine({
