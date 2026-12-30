@@ -63,6 +63,7 @@ Commands:
   gate        Run the trusted gate (stateless github-pr mode with exit codes 0/10/11/12/13/40)
   confirm-l2  Manually confirm L2 under mode: solo option B and record an immutable reddragon/l2-approval check run
   dispatch    Launch an isolated sandbox to run a single task (requires Node.js >= 22.5.0 with built-in node:sqlite)
+  merge-queue Consume MERGE_QUEUE tasks and merge PRs via GitHub API with SHA pinning (requires Node.js >= 22.5.0)
 
 Environment:
   REDDRAGON_LANG=en|zh-CN   Runtime output language (default: en)
@@ -78,6 +79,7 @@ Environment:
   gate        执行可信门禁（支持无状态 github-pr 模式与 6 档标准退出码 0/10/11/12/13/40）
   confirm-l2  mode: solo 方案 B 下手动确认 L2 并写入不可变 reddragon/l2-approval 凭证
   dispatch    拉起隔离沙箱执行单个任务（需 Node.js >= 22.5.0 内置 node:sqlite）
+  merge-queue 消费 MERGE_QUEUE 任务并通过 GitHub API 执行 SHA 绑定合并（需 Node.js >= 22.5.0）
 
 环境变量：
   REDDRAGON_LANG=en|zh-CN   运行时输出语言（默认：en）
@@ -411,6 +413,71 @@ async function cmdDispatch(argv: string[]): Promise<void> {
   console.log(JSON.stringify(outcome, null, 2));
 }
 
+async function cmdMergeQueue(argv: string[]): Promise<void> {
+  const guard = checkSqliteRuntime();
+  if (!guard.ok) {
+    console.error(`[reddragon:merge-queue] ${guard.message}`);
+    process.exit(2);
+  }
+  const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+  if (!token) {
+    console.error(
+      msg(
+        "[reddragon:merge-queue] Missing required token: set GH_TOKEN or GITHUB_TOKEN.",
+        "[reddragon:merge-queue] 缺少必需令牌：请设置 GH_TOKEN 或 GITHUB_TOKEN。"
+      )
+    );
+    process.exit(2);
+  }
+  const methodRaw = parseFlag(argv, "--method") ?? "squash";
+  if (methodRaw !== "squash" && methodRaw !== "merge" && methodRaw !== "rebase") {
+    console.error(
+      msg(
+        `[reddragon:merge-queue] Invalid --method "${methodRaw}". Expected squash, merge, or rebase.`,
+        `[reddragon:merge-queue] 非法 --method "${methodRaw}"，仅支持 squash、merge 或 rebase。`
+      )
+    );
+    process.exit(2);
+  }
+
+  const trustedRepoDir = resolve(parseFlag(argv, "--trusted-repo-dir") ?? process.cwd());
+  const trustedRef = parseFlag(argv, "--trusted-ref") ?? "origin/main";
+  const dbPath = resolve(parseFlag(argv, "--db-path") ?? ".reddragon-local/state.db");
+  const repoOverride = parseFlag(argv, "--repo") ?? process.env.GITHUB_REPOSITORY;
+  const taskId = parseFlag(argv, "--task-id");
+
+  // Lazily import node:sqlite-backed modules to keep init/doctor/gate compatible with Node 20.
+  const [{ SqliteStateStore }, { MergeQueueProcessor }, { GithubPrHitlProvider }] = await Promise.all([
+    import("./store/sqlite-store.js"),
+    import("./release/merge-queue.js"),
+    import("./hitl/github-pr-provider.js"),
+  ]);
+
+  const bundle = loadEffectiveConfigBundle({ repoDir: trustedRepoDir, trustedRef });
+  const store = new SqliteStateStore(dbPath);
+  try {
+    const processor = new MergeQueueProcessor({
+      githubCtx: (taskRepo) => ({
+        repo: repoOverride ?? taskRepo,
+        token,
+      }),
+      policy: bundle.riskPolicy,
+      store,
+      notifier: new GithubPrHitlProvider(),
+      mergeMethod: methodRaw,
+    });
+    const outcomes = taskId
+      ? [await processor.processTask(taskId)]
+      : await processor.drainQueue(repoOverride);
+    console.log(JSON.stringify(outcomes, null, 2));
+    if (outcomes.some((o) => o.status === "ESCALATED")) {
+      process.exit(1);
+    }
+  } finally {
+    store.close();
+  }
+}
+
 export async function runCli(argv: string[]): Promise<void> {
   const minCheck = checkMinimumNodeVersion();
   if (!minCheck.ok) {
@@ -440,6 +507,10 @@ export async function runCli(argv: string[]): Promise<void> {
   }
   if (cmd === "dispatch") {
     await cmdDispatch(rest);
+    return;
+  }
+  if (cmd === "merge-queue") {
+    await cmdMergeQueue(rest);
     return;
   }
   console.error(

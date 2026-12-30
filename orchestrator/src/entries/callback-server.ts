@@ -1,6 +1,70 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { FeishuCallbackHandler } from "../hitl/feishu-callback.js";
+import {
+  FeishuCallbackHandler,
+  type FeishuCallbackHandlerOptions,
+} from "../hitl/feishu-callback.js";
+import type { GithubMergeMethod } from "../hitl/github-pr-provider.js";
 import { msg } from "../i18n.js";
+import {
+  MergeQueueProcessor,
+  type MergeQueueProcessorOptions,
+} from "../release/merge-queue.js";
+import type { HumanNotifier } from "../types.js";
+
+export interface FeishuMergeQueueWiringOptions
+  extends Omit<FeishuCallbackHandlerOptions, "onMergeApproved"> {
+  githubToken: string;
+  githubRepo?: string;
+  githubFetchFn?: typeof fetch;
+  mergeMethod?: GithubMergeMethod;
+  notifier: HumanNotifier;
+  onMerged?: MergeQueueProcessorOptions["onMerged"];
+  /**
+   * Whether the callback awaits MergeQueueProcessor.processTask before returning HTTP 200.
+   * Defaults to true for deterministic handling; set to false in high-latency deployments
+   * to avoid Feishu's 3-second webhook timeout and rely on `reddragon merge-queue` / retries.
+   */
+  awaitMerge?: boolean;
+}
+
+/**
+ * Wires FeishuCallbackHandler.onMergeApproved directly to MergeQueueProcessor
+ * sharing the same SQLite store and RiskPolicyConfig so role/quorum approvals
+ * are re-verified atomically at merge time.
+ */
+export function createFeishuCallbackHandlerWithMergeQueue(
+  opts: FeishuMergeQueueWiringOptions
+): { handler: FeishuCallbackHandler; mergeQueue: MergeQueueProcessor } {
+  const mergeQueue = new MergeQueueProcessor({
+    githubCtx: (taskRepo) => ({
+      repo: opts.githubRepo ?? taskRepo,
+      token: opts.githubToken,
+      fetchFn: opts.githubFetchFn,
+    }),
+    policy: opts.policy,
+    store: opts.store,
+    notifier: opts.notifier,
+    mergeMethod: opts.mergeMethod,
+    onMerged: opts.onMerged,
+  });
+
+  const awaitMerge = opts.awaitMerge ?? true;
+  const handler = new FeishuCallbackHandler({
+    ...opts,
+    onMergeApproved: async (taskId) => {
+      if (awaitMerge) {
+        await mergeQueue.processTask(taskId);
+        return;
+      }
+      void mergeQueue.processTask(taskId).catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[feishu-callback-server] Async merge failed for ${taskId}:`, message);
+      });
+    },
+  });
+
+  return { handler, mergeQueue };
+}
 
 export interface CallbackServerOptions {
   handler: FeishuCallbackHandler;

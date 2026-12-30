@@ -577,6 +577,142 @@ export async function executeSoloL2Confirm(params: {
   };
 }
 
+export interface PullRequestDetails {
+  number: number;
+  state: "open" | "closed";
+  merged: boolean;
+  draft: boolean;
+  mergeable: boolean | null;
+  mergeable_state?: string | null;
+  merge_commit_sha?: string | null;
+  head?: { sha?: string; ref?: string };
+  base?: { sha?: string; ref?: string };
+  user?: { login?: string; type?: string };
+}
+
+export type GithubMergeMethod = "merge" | "squash" | "rebase";
+
+export type GithubMergeApiResult =
+  | {
+      status: "merged";
+      sha: string;
+      message: string;
+    }
+  | {
+      status: "conflict";
+      httpStatus: number;
+      message: string;
+    }
+  | {
+      status: "sha_mismatch";
+      httpStatus: number;
+      message: string;
+    }
+  | {
+      status: "blocked";
+      httpStatus: number;
+      message: string;
+    }
+  | {
+      status: "transient_error";
+      httpStatus: number;
+      message: string;
+    };
+
+/** Fetches live PR details from GitHub REST API (explicit timeout via githubRequest). */
+export async function getGithubPullRequest(
+  ctx: GithubApiContext,
+  prNumber: number
+): Promise<{ ok: true; pr: PullRequestDetails } | { ok: false; status: number; message: string }> {
+  const res = await githubRequest<PullRequestDetails>(
+    ctx,
+    `/repos/${ctx.repo}/pulls/${prNumber}`
+  );
+  if (res.status >= 400 || !res.data) {
+    return {
+      ok: false,
+      status: res.status,
+      message: res.message ?? `HTTP ${res.status}`,
+    };
+  }
+  return { ok: true, pr: res.data };
+}
+
+/**
+ * Merges a GitHub PR with mandatory atomic head SHA pinning.
+ * Classifies HTTP outcomes so callers can distinguish retryable errors,
+ * conflicts/rule blocks (rework), and permanent auth/config errors (escalate).
+ */
+export async function mergeGithubPullRequest(params: {
+  ctx: GithubApiContext;
+  prNumber: number;
+  expectedHeadSha: string;
+  mergeMethod?: GithubMergeMethod;
+  commitTitle?: string;
+  commitMessage?: string;
+}): Promise<GithubMergeApiResult> {
+  const { ctx, prNumber, expectedHeadSha, mergeMethod = "squash", commitTitle, commitMessage } =
+    params;
+  if (!/^[0-9a-f]{40}$/i.test(expectedHeadSha)) {
+    return {
+      status: "blocked",
+      httpStatus: 400,
+      message: msg(
+        "expectedHeadSha must be an exact 40-character hexadecimal commit SHA.",
+        "expectedHeadSha 必须是精确的 40 位十六进制 Commit SHA。"
+      ),
+    };
+  }
+
+  let res: GithubResponse<{ sha?: string; merged?: boolean; message?: string }>;
+  try {
+    res = await githubRequest<{ sha?: string; merged?: boolean; message?: string }>(
+      ctx,
+      `/repos/${ctx.repo}/pulls/${prNumber}/merge`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          sha: expectedHeadSha,
+          merge_method: mergeMethod,
+          ...(commitTitle ? { commit_title: commitTitle } : {}),
+          ...(commitMessage ? { commit_message: commitMessage } : {}),
+        }),
+      }
+    );
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return {
+      status: "transient_error",
+      httpStatus: 0,
+      message: detail,
+    };
+  }
+
+  if (res.status >= 200 && res.status < 300 && res.data?.merged) {
+    return {
+      status: "merged",
+      sha: res.data.sha ?? "",
+      message: res.data.message ?? "Pull Request successfully merged",
+    };
+  }
+
+  const message = res.message ?? `HTTP ${res.status}`;
+  if (res.status === 409) {
+    const lower = message.toLowerCase();
+    if (lower.includes("head branch was modified") || lower.includes("sha")) {
+      return { status: "sha_mismatch", httpStatus: 409, message };
+    }
+    return { status: "conflict", httpStatus: 409, message };
+  }
+  if (res.status === 405) {
+    return { status: "conflict", httpStatus: 405, message };
+  }
+  if (res.status === 429 || res.status >= 500) {
+    return { status: "transient_error", httpStatus: res.status, message };
+  }
+  return { status: "blocked", httpStatus: res.status, message };
+}
+
 /** Default zero-infra HitlProvider implementation writing to Step Summary and console logs. */
 export class GithubPrHitlProvider implements HitlProvider {
   readonly name = "github-pr" as const;
