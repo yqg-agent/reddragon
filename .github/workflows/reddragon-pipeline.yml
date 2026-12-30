@@ -6,14 +6,14 @@ on:
   issues:
     types: [labeled]
 
-# 顶层默认零权限，严格遵守 Job 级最小权限原则
+# Zero top-level permissions; enforce least privilege per job.
 permissions: {}
 
 jobs:
-  # Job 1: PR 双工作区隔离门禁（严禁执行 PR 分支内的编排脚本或策略）
+  # Job 1: PR dual-workspace isolated gate (never execute PR-branch orchestrator scripts or policies).
   pr-gate:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    # 默认使用 GitHub 托管 ubuntu-latest（public-cloud 预设）；企业内网强制不出境时可切换为 [self-hosted, linux]
+    # Defaults to GitHub-hosted ubuntu-latest (public-cloud preset); switch to [self-hosted, linux] for airgapped enterprise.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -21,31 +21,31 @@ jobs:
       pull-requests: write
       checks: write
     steps:
-      - name: 1. 检出 PR 待审代码（不可信数据区，禁用凭证持久化）
+      - name: 1. Check out untrusted PR workspace (no persisted credentials)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: pr-workspace
           fetch-depth: 0
           persist-credentials: false
 
-      - name: 2. 从受保护主干检出可信编排器与策略区
+      - name: 2. Check out trusted base-branch orchestrator and policies
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.base_ref }}
           path: .reddragon-trusted
           persist-credentials: false
 
-      - name: 2.1 安装 Node.js 22
+      - name: 2.1 Set up Node.js 22
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
-      - name: 2.1b 安装 Python 3.12（避免 ubuntu-latest 默认 Python 3.14 导致 semgrep protobuf 崩溃）
+      - name: 2.1b Set up Python 3.12 (avoids semgrep protobuf crash on Python 3.14)
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
-      - name: 2.2 安装固定版本安全扫描器（Gitleaks SHA-256 校验 + Semgrep 离线运行）
+      - name: 2.2 Install pinned security scanners (Gitleaks SHA-256 + offline Semgrep)
         run: |
           set -euo pipefail
           GITLEAKS_VERSION="8.24.2"
@@ -62,12 +62,12 @@ jobs:
             echo "${RUNNER_TEMP}/semgrep-venv/bin" >> "$GITHUB_PATH"
           fi
 
-      - name: 3. 确定性密钥扫描（Gitleaks - Fail-Closed）
+      - name: 3. Deterministic secret scan (Gitleaks - Fail-Closed)
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/rd-reports"
           if ! command -v gitleaks >/dev/null 2>&1; then
-            echo "::error::内网 Runner 缺少 gitleaks，安全门禁按 Fail-Closed 阻断！"
+            echo "::error::Runner is missing gitleaks; security gate failed closed."
             exit 1
           fi
           set +e
@@ -75,32 +75,32 @@ jobs:
             --report-format=json --report-path="${RUNNER_TEMP}/rd-reports/gitleaks.json"
           GL_EXIT=$?
           set -e
-          # gitleaks 约定：0=无泄漏，1=检出泄漏（交由 ci-entry 统一阻断并上报），>=2=工具异常
+          # gitleaks exit codes: 0=clean, 1=leaks found (reported via ci-entry), >=2=tool error.
           if [[ "$GL_EXIT" -ne 0 && "$GL_EXIT" -ne 1 ]]; then
-            echo "::error::gitleaks 执行异常 (exit=${GL_EXIT})，阻断流程！"
+            echo "::error::gitleaks failed unexpectedly (exit=${GL_EXIT}); blocking pipeline."
             exit "$GL_EXIT"
           fi
 
-      - name: 4. 确定性 SAST 扫描（Semgrep 离线规则 - Fail-Closed）
+      - name: 4. Deterministic SAST scan (offline Semgrep - Fail-Closed)
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/rd-reports"
           if ! command -v semgrep >/dev/null 2>&1; then
-            echo "::error::内网 Runner 缺少 semgrep，安全门禁按 Fail-Closed 阻断！"
+            echo "::error::Runner is missing semgrep; security gate failed closed."
             exit 1
           fi
           OFFLINE_RULES=".reddragon-trusted/policies/semgrep"
           if [[ ! -d "$OFFLINE_RULES" ]]; then
-            echo "::error::缺少受保护主干离线 Semgrep 规则目录: ${OFFLINE_RULES}"
+            echo "::error::Missing protected-branch offline Semgrep rules directory: ${OFFLINE_RULES}"
             exit 1
           fi
-          # 不加 --error 时，semgrep 检出漏洞返回 0 并写入 JSON 报告；发生崩溃或配置错误返回非 0 直接阻断
-          # semgrep 1.106+ 不再提供 --offline 开关，仅传本地规则目录并配合 --metrics=off 即完全离线执行
+          # Omit --error so findings emit JSON with exit 0 while crashes/config errors still fail closed.
+          # Semgrep 1.106+ runs fully offline with a local rules path and --metrics=off.
           semgrep scan --metrics=off \
             --json --output="${RUNNER_TEMP}/rd-reports/semgrep.json" \
             --config="$OFFLINE_RULES" ./pr-workspace
 
-      - name: 5. 运行可信门禁（使用主干策略与宿主机三点 Diff）
+      - name: 5. Run trusted gate (base-branch policy + host three-dot diff)
         working-directory: .reddragon-trusted/orchestrator
         env:
           PR_WORKSPACE: ${{ github.workspace }}/pr-workspace
@@ -131,18 +131,18 @@ jobs:
             --gitleaks-report "$GITLEAKS_REPORT" \
             --semgrep-report "$SEMGREP_REPORT"
 
-  # Job 2: Fork PR 安全降级（绝不注入任何 Secret 或调用私有化网关）
+  # Job 2: Fork PR safe downgrade (never inject secrets or call internal gateways).
   fork-pr-notice:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - name: 拒绝向 Fork PR 注入内网凭证
+      - name: Refuse injecting credentials into Fork PRs
         run: |
-          echo "::notice::外部 Fork PR 不注入任何 LLM/飞书凭证，请维护者人工核验后接管。"
+          echo "::notice::External fork PRs receive no LLM/Feishu secrets; maintainer review required."
 
-  # Job 3: Issue 标签派发（校验贴标签者 sender 的协作者权限，允许维护者给外部社区 Issue 打标）
+  # Job 3: Issue label dispatch (verify sender write permission before queueing).
   issue-auto-dispatch:
     if: github.event_name == 'issues' && github.event.label.name == 'reddragon:auto'
     runs-on: ubuntu-latest
@@ -151,7 +151,7 @@ jobs:
       contents: read
       issues: read
     steps:
-      - name: 校验贴标签者拥有仓库写权限（admin / maintain / write）
+      - name: Verify label sender has repository write access (admin / maintain / write)
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -160,22 +160,22 @@ jobs:
           set -euo pipefail
           PERM=$(gh api "repos/${REPO}/collaborators/${SENDER_LOGIN}/permission" --jq '.permission' 2>/dev/null || echo "none")
           if [[ "$PERM" != "admin" && "$PERM" != "maintain" && "$PERM" != "write" ]]; then
-            echo "::notice::触发人 ${SENDER_LOGIN} 权限为 ${PERM}，无权派发自动研发任务，已忽略。"
+            echo "::notice::Sender ${SENDER_LOGIN} has permission ${PERM}; ignoring autonomous dispatch label."
             exit 0
           fi
           echo "ALLOWED=true" >> "$GITHUB_ENV"
 
-      - name: 从受保护主干检出编排器
+      - name: Check out orchestrator from protected base branch
         if: env.ALLOWED == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
           persist-credentials: false
 
-      - name: 记录受控派发请求（不直接将 Issue 正文拼接进 Shell）
+      - name: Record controlled dispatch request (never interpolate issue body into shell)
         if: env.ALLOWED == 'true'
         env:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           SENDER_LOGIN: ${{ github.event.sender.login }}
         run: |
-          echo "已接收 Issue #${ISSUE_NUMBER}（触发人：${SENDER_LOGIN}），请由内网编排服务拉取详情并创建隔离任务。"
+          echo "Received Issue #${ISSUE_NUMBER} (triggered by ${SENDER_LOGIN}); hand off to the internal orchestrator to create an isolated task."

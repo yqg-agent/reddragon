@@ -1,5 +1,5 @@
-# RedDragon 预设：public-cloud（开源默认）
-# 适用于标准 GitHub Actions ubuntu-latest + 任意 OpenAI/Anthropic 兼容公有云 API + github-pr 零设施审批
+# RedDragon preset: public-cloud (open-source default)
+# For standard GitHub Actions ubuntu-latest + OpenAI/Anthropic-compatible public cloud APIs + zero-infra github-pr approvals
 schema_version: "1.0"
 name: "public-cloud"
 runner_mode: "github_hosted"

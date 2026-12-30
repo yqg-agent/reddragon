@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "可选额外镜像标签（例如 0.1.0-rc.1）"
+        description: "Optional extra image tag (e.g. 0.1.0-rc.1)"
         required: false
         type: string
         default: ""
@@ -22,19 +22,19 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: 1. 检出受保护源码
+      - name: 1. Check out protected source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - name: 2. 登录 GHCR（使用 GitHub Actions 原生 GITHUB_TOKEN，免长效 PAT）
+      - name: 2. Log in to GHCR (native GITHUB_TOKEN, no long-lived PAT)
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 3. 生成镜像标签（小写化 owner）
+      - name: 3. Compute image tags (lowercased owner)
         id: meta
         env:
           OWNER: ${{ github.repository_owner }}
@@ -50,7 +50,7 @@ jobs:
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
 
-      - name: 4. 构建并推送不可变门禁镜像（校验 Gitleaks 8.24.2 SHA-256）
+      - name: 4. Build and push immutable gate image (verifies Gitleaks 8.24.2 SHA-256)
         id: push
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
@@ -63,16 +63,16 @@ jobs:
             GITLEAKS_SHA256=fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e
             SEMGREP_VERSION=1.106.0
 
-      - name: 5. 输出不可变镜像摘要至 Step Summary
+      - name: 5. Print immutable image digest to Step Summary
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           set -euo pipefail
           {
-            echo "### RedDragon 门禁镜像已推送"
+            echo "### RedDragon Gate Image Published"
             echo ""
-            echo "请将以下不可变摘要回填至接入文档与 \`reusable-gate.yml\` 调用示例："
+            echo "Pin the following immutable digest in onboarding docs and \`reusable-gate.yml\` caller examples:"
             echo ""
             echo "\`\`\`text"
             echo "${IMAGE}@${DIGEST}"

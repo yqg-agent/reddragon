@@ -1,7 +1,7 @@
 schema_version: "2.1"
 
-# 模型合规与驻留约束：支持私有化、境内合规及境外官方零数据留存（ZDR）API；
-# 若某个内部敏感仓需要强制数据不出境，只需将 enforce_no_cross_border 设为 true 并收窄 tiers。
+# Model compliance and data residency constraints: supports on-prem, domestic compliant, and official global ZDR APIs.
+# For sensitive repos requiring no cross-border traffic, set enforce_no_cross_border: true and narrow allowed tiers.
 data_residency:
   enforce_no_cross_border: false
   allowed_residency_tiers: ["on_prem", "cn_compliant", "global_zdr"]
@@ -10,13 +10,13 @@ data_residency:
   allow_post_only_to:
     - "reddragon-llm-gateway"
 
-# 模型白名单（安全语义评审要求 provider_family 与编码实际使用的 provider_family 不同）
-# 所有调用均须经由受控 LLM 网关，且 global_zdr 条目必须显式确认 zero_data_retention: true
-# 当前默认配对：
-#   - 编码 / Bug 评审 / 投票：glm-5.3-flash（zhipu, cn_compliant, https://open.bigmodel.cn/api/coding/paas/v4）
-#   - 异构安全语义评审：qwen4-free（qwen, on_prem, http://127.0.0.1:8008）
+# Model allowlist (security semantic review requires a different provider_family from coding).
+# All calls route through the controlled gateway; global_zdr entries must declare zero_data_retention: true.
+# Default pairing:
+#   - Coding / bug review / voter: glm-5.3-flash (zhipu, cn_compliant, https://open.bigmodel.cn/api/coding/paas/v4)
+#   - Heterogeneous security review: qwen4-free (qwen, on_prem, http://127.0.0.1:8008)
 allowed_models:
-  # --- 当前默认启用的真实配对 ---
+  # --- Active default pairing ---
   - id: "glm-5.3-flash"
     provider_family: "zhipu"
     residency: "cn_compliant"
@@ -26,7 +26,7 @@ allowed_models:
     provider_family: "qwen"
     residency: "on_prem"
     roles: ["coding", "bug_review", "voter", "security_review"]
-  # --- 备用白名单（按需切换，仍受异构厂商家族校验） ---
+  # --- Additional allowlisted models (still subject to heterogeneous family checks) ---
   - id: "glm-5.3"
     provider_family: "zhipu"
     residency: "cn_compliant"
@@ -47,7 +47,7 @@ allowed_models:
     residency: "cn_compliant"
     zero_data_retention: true
     roles: ["coding", "bug_review", "security_review"]
-  # --- 境外官方合规 ZDR 模型（可选） ---
+  # --- Optional global zero-data-retention (ZDR) models ---
   - id: "anthropic-claude-sonnet"
     provider_family: "anthropic"
     residency: "global_zdr"
@@ -64,7 +64,7 @@ allowed_models:
     zero_data_retention: true
     roles: ["bug_review", "voter", "security_review"]
 
-# 确定性安全扫描工具严重度到门禁级别映射
+# Deterministic security scanner severity mappings
 scanner_mapping:
   gitleaks:
     default: "Important"
@@ -85,17 +85,17 @@ scanner_mapping:
       - "AGPL-3.0-only"
       - "SSPL-1.0"
 
-# GitHub 触发器鉴权白名单权限（默认收紧为 OWNER/MEMBER；个人仓小团队可通过可选 trusted_author_logins 显式授权）
+# GitHub trigger authorization allowlist (default OWNER/MEMBER; personal repos may add explicit users in risk-policy.yaml)
 trigger_auth:
   allowed_author_associations: ["OWNER", "MEMBER"]
   # trusted_author_logins: []
   max_concurrent_tasks_per_repo: 3
   daily_budget_usd: 100.0
 
-# 分层模型准入模式：
-# - strict_id：逐模型 ID 精确匹配 allowed_models（企业内网最严基线）
-# - endpoint_and_prefix：锁定可信出口域名，允许切换命中前缀的模型并按前缀校验异构厂商家族（公有云开源推荐）
-# - loopback_only：仅放行本机回环地址，允许任意本地 Ollama/oMLX/vLLM 模型名
+# Tiered model admission policy:
+# - strict_id: exact match against allowed_models (strictest enterprise baseline)
+# - endpoint_and_prefix: pin trusted egress hosts and infer vendor family from model prefixes (recommended for public-cloud)
+# - loopback_only: allow loopback hosts only for local Ollama/oMLX/vLLM models
 model_policy:
   mode: "strict_id"
   allowed_endpoint_hosts:
