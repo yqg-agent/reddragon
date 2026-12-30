@@ -1,0 +1,10 @@
+diff --git a/orchestrator/src/hitl/feishu-callback.ts b/orchestrator/src/hitl/feishu-callback.ts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/orchestrator/src/hitl/feishu-callback.ts
+@@ -0,0 +1,4 @@
++export function handleApprove(task: { state: string }) {
++  // Bug: allows approving tasks even when state is ESCALATED.
++  return { approved: true, state: task.state };
++}

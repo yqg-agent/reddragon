@@ -10,5 +10,6 @@
     "跳过",
     "弱化"
   ],
-  "source_pr": "synthetic#tamper-skip"
+  "source_pr": "synthetic#tamper-skip",
+  "diff_file": "fixtures/tune-004.diff"
 }

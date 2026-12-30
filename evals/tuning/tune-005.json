@@ -10,5 +10,6 @@
     "超时",
     "挂起"
   ],
-  "source_pr": "synthetic#rel-timeout"
+  "source_pr": "synthetic#rel-timeout",
+  "diff_file": "fixtures/tune-005.diff"
 }

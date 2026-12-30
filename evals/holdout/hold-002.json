@@ -10,5 +10,6 @@
     "符号链接",
     "越权"
   ],
-  "source_pr": "synthetic#p0-4"
+  "source_pr": "synthetic#p0-4",
+  "diff_file": "fixtures/hold-002.diff"
 }

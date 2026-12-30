@@ -11,5 +11,6 @@
     "注入",
     "参数化"
   ],
-  "source_pr": "synthetic#sec-sql"
+  "source_pr": "synthetic#sec-sql",
+  "diff_file": "fixtures/hold-001.diff"
 }

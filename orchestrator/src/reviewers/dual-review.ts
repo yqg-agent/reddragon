@@ -96,6 +96,11 @@ export interface DualReviewReport {
   observedFindings: ReviewFinding[];
   matchedReliabilityRules: string[];
   voterStats: DualReviewVoterStats;
+  /** Optional stage-separated findings captured for eval-runner recall breakdown. */
+  stageTrace?: {
+    rawTrackAFindings: ReviewFinding[];
+    postVoterFindings: ReviewFinding[];
+  };
   summary: string;
   modelsUsed: {
     bugScanner?: string;
@@ -113,6 +118,8 @@ export interface DualReviewOptions {
   llmTimeoutMs?: number;
   /** Hard cap on non-blocking Nit items (default 3). */
   maxNits?: number;
+  /** Unified diff context lines passed to scanners/voters (default 8). */
+  diffContextLines?: number;
 }
 
 interface FileDiffChunk {
@@ -131,10 +138,12 @@ interface FileDiffChunk {
 export class DualReviewEngine {
   private readonly llmTimeoutMs: number;
   private readonly maxNits: number;
+  private readonly diffContextLines: number;
 
   constructor(private readonly opts: DualReviewOptions) {
     this.llmTimeoutMs = opts.llmTimeoutMs ?? 60_000;
     this.maxNits = opts.maxNits ?? 3;
+    this.diffContextLines = Math.max(0, Math.min(opts.diffContextLines ?? 8, 50));
   }
 
   async run(input: DualReviewInput): Promise<DualReviewReport> {
@@ -151,7 +160,7 @@ export class DualReviewEngine {
       "--no-ext-diff",
       "--no-textconv",
       "--no-color",
-      "--unified=3",
+      `--unified=${this.diffContextLines}`,
       fullDiffRange,
     ]);
 
@@ -167,7 +176,7 @@ export class DualReviewEngine {
           "--no-ext-diff",
           "--no-textconv",
           "--no-color",
-          "--unified=3",
+          `--unified=${this.diffContextLines}`,
           diffRange,
         ])
       : fullDiffText;
@@ -318,6 +327,10 @@ export class DualReviewEngine {
       observedFindings,
       matchedReliabilityRules: matchedRules.map((r) => r.id),
       voterStats,
+      stageTrace: {
+        rawTrackAFindings: [...votableCandidates, ...bypassedTrackA],
+        postVoterFindings: [...verifiedTrackA],
+      },
       summary,
       modelsUsed: {
         ...(runBug || runReliability ? { bugScanner: this.opts.bugScannerModelId } : {}),

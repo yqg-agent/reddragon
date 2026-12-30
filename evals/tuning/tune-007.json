@@ -4,5 +4,6 @@
   "expected_bug_summary": "Pure helper extraction refactor with no behavior change and accompanying unit tests",
   "expected_file": "src/utils/format.ts",
   "expected_keywords": [],
-  "source_pr": "synthetic#clean-refactor"
+  "source_pr": "synthetic#clean-refactor",
+  "diff_file": "fixtures/tune-007.diff"
 }

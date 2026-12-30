@@ -62,6 +62,8 @@ Commands:
   doctor      Verify Git, Node, Docker, Gitleaks, Semgrep, and bundled asset integrity
   gate        Run the trusted gate (stateless github-pr mode with exit codes 0/10/11/12/13/40)
   confirm-l2  Manually confirm L2 under mode: solo option B and record an immutable reddragon/l2-approval check run
+  eval        Replay evals/tuning or evals/holdout .diff fixtures through DualReviewEngine (--dry-run for offline smoke check)
+  metrics     Read-only GitHub sensor collecting revert rate and reaction-based aiReviewSignalRate
   dispatch    Launch an isolated sandbox to run a single task (requires Node.js >= 22.5.0 with built-in node:sqlite)
   merge-queue Consume MERGE_QUEUE tasks and merge PRs via GitHub API with SHA pinning (requires Node.js >= 22.5.0)
 
@@ -78,6 +80,8 @@ Environment:
   doctor      检查 Git、Node、Docker、Gitleaks、Semgrep 及关键资产完整性
   gate        执行可信门禁（支持无状态 github-pr 模式与 6 档标准退出码 0/10/11/12/13/40）
   confirm-l2  mode: solo 方案 B 下手动确认 L2 并写入不可变 reddragon/l2-approval 凭证
+  eval        通过 DualReviewEngine 回放 evals/tuning 或 evals/holdout .diff 夹具（--dry-run 支持离线冒烟）
+  metrics     只读采集 GitHub 近期回滚率与评审评论 Reaction 有效率（aiReviewSignalRate）
   dispatch    拉起隔离沙箱执行单个任务（需 Node.js >= 22.5.0 内置 node:sqlite）
   merge-queue 消费 MERGE_QUEUE 任务并通过 GitHub API 执行 SHA 绑定合并（需 Node.js >= 22.5.0）
 
@@ -350,6 +354,97 @@ async function cmdConfirmL2(argv: string[]): Promise<void> {
   if (!res.ok) process.exit(1);
 }
 
+async function cmdEval(argv: string[]): Promise<void> {
+  const suiteArg = parseFlag(argv, "--suite") ?? "holdout";
+  const dryRun = argv.includes("--dry-run");
+  const repoRoot = resolve(parseFlag(argv, "--repo-dir") ?? process.cwd());
+  const suiteDir =
+    suiteArg === "tuning" || suiteArg === "holdout"
+      ? resolve(repoRoot, "evals", suiteArg)
+      : resolve(suiteArg);
+
+  const [{ loadEvalCasesFromDir, runEvalSuiteReplay }, { DualReviewEngine }] = await Promise.all([
+    import("./entries/eval-runner.js"),
+    import("./reviewers/dual-review.js"),
+  ]);
+  const bundle = loadEffectiveConfigBundle({
+    repoDir: repoRoot,
+    trustedRef: parseFlag(argv, "--trusted-ref") ?? "origin/main",
+  });
+  const cases = loadEvalCasesFromDir(suiteDir);
+
+  const dualReview = dryRun ? undefined : buildCiDualReviewFromEnv(bundle.securityPolicy);
+  if (!dualReview) {
+    // Deterministic offline smoke engine verifying fixture replay, diffing, and stage metrics wiring.
+    const mockEngine = new DualReviewEngine({
+      llm: {
+        completeJson: async <T>(req: { systemPrompt: string; userPrompt: string }) => {
+          if (req.systemPrompt.includes("skeptical review verifier")) {
+            const match = req.userPrompt.match(/Candidate findings:\n([\s\S]*?)\n\n<untrusted_/);
+            const parsed = match ? (JSON.parse(match[1] ?? "[]") as unknown[]) : [];
+            return { verified: parsed } as T;
+          }
+          return { findings: [] } as T;
+        },
+      },
+      bugScannerModelId: bundle.securityPolicy.allowed_models[0]?.id ?? "glm-5.3-flash",
+      voterModelId: bundle.securityPolicy.allowed_models[0]?.id ?? "glm-5.3-flash",
+      securityReviewerModelId:
+        bundle.securityPolicy.allowed_models[1]?.id ??
+        bundle.securityPolicy.allowed_models[0]?.id ??
+        "qwen4-free",
+    });
+    const res = await runEvalSuiteReplay({
+      suiteDir,
+      cases,
+      engine: mockEngine,
+      policy: {
+        ...bundle.riskPolicy,
+        gate_modes: {
+          ...bundle.riskPolicy.gate_modes,
+          ai_bug_review: "enforce",
+          ai_security_review: "off",
+        },
+      },
+      securityPolicy: bundle.securityPolicy,
+      codingModelId: bundle.securityPolicy.allowed_models[0]?.id ?? "glm-5.3-flash",
+    });
+    console.log(JSON.stringify({ mode: "dry-run", suiteDir, ...res.report }, null, 2));
+    return;
+  }
+
+  const res = await runEvalSuiteReplay({
+    suiteDir,
+    cases,
+    engine: dualReview.engine,
+    policy: bundle.riskPolicy,
+    securityPolicy: bundle.securityPolicy,
+    codingModelId: dualReview.codingModelId,
+  });
+  console.log(JSON.stringify({ mode: "live", suiteDir, ...res.report }, null, 2));
+}
+
+async function cmdMetrics(argv: string[]): Promise<void> {
+  const repo = parseFlag(argv, "--repo") ?? process.env.GITHUB_REPOSITORY;
+  const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+  const days = Number(parseFlag(argv, "--days") ?? "30");
+  if (!repo || !token || !Number.isFinite(days) || days <= 0) {
+    console.error(
+      msg(
+        "[reddragon:metrics] Missing required flags/env: --repo owner/repo and GH_TOKEN/GITHUB_TOKEN.",
+        "[reddragon:metrics] 缺少必需参数或环境变量：--repo owner/repo 与 GH_TOKEN/GITHUB_TOKEN。"
+      )
+    );
+    process.exit(2);
+  }
+  const { collectGithubRepoMetrics } = await import("./release/metrics-collector.js");
+  const snapshot = await collectGithubRepoMetrics({
+    ctx: { repo, token },
+    windowDays: days,
+  });
+  console.log(JSON.stringify(snapshot, null, 2));
+}
+
 async function cmdDispatch(argv: string[]): Promise<void> {
   const guard = checkSqliteRuntime();
   if (!guard.ok) {
@@ -503,6 +598,14 @@ export async function runCli(argv: string[]): Promise<void> {
   }
   if (cmd === "confirm-l2") {
     await cmdConfirmL2(rest);
+    return;
+  }
+  if (cmd === "eval") {
+    await cmdEval(rest);
+    return;
+  }
+  if (cmd === "metrics") {
+    await cmdMetrics(rest);
     return;
   }
   if (cmd === "dispatch") {

@@ -10,5 +10,6 @@
     "注入",
     "命令注入"
   ],
-  "source_pr": "synthetic#sec-cmd"
+  "source_pr": "synthetic#sec-cmd",
+  "diff_file": "fixtures/tune-003.diff"
 }

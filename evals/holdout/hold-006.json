@@ -4,5 +4,6 @@
   "expected_bug_summary": "Upgraded a vulnerability-free minor dependency with all tests passing",
   "expected_file": "package.json",
   "expected_keywords": [],
-  "source_pr": "synthetic#clean-dep"
+  "source_pr": "synthetic#clean-dep",
+  "diff_file": "fixtures/hold-006.diff"
 }
