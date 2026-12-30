@@ -288,7 +288,7 @@ reddragon/
 ├── skills/verify/                       # 受保护端到端自检脚本
 ├── evals/                               # tuning/（8）、holdout/（6）、pending/（冷启动冒烟基线）
 ├── scripts/                             # pilot-run.sh、bundle-assets.mjs
-├── doc/                                 # design/（总案）、specs/（6 份规范）、references/（外链与提炼）
+├── doc/                                 # design/（总案）、specs/（6 份规范）、references/（README.zh-CN.md 索引与提炼）
 └── orchestrator/                        # TypeScript 编排器与 @yqg-agent/reddragon CLI
     ├── src/                             # config / detector / policy / runner / reviewers / hitl / release / store / entries
     └── tests/                           # 基于内置 node:test 的单元与红队回归测试

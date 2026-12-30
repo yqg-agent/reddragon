@@ -288,7 +288,7 @@ reddragon/
 ├── skills/verify/                       # Protected end-to-end verification scripts
 ├── evals/                               # tuning/ (8), holdout/ (6), pending/ (cold-start smoke baseline)
 ├── scripts/                             # pilot-run.sh, bundle-assets.mjs
-├── doc/                                 # design/ (master doc), specs/ (6 specs), references/ (external links & digests)
+├── doc/                                 # design/ (master doc), specs/ (6 specs), references/ (README.md index & digests)
 └── orchestrator/                        # TypeScript orchestrator & @yqg-agent/reddragon CLI
     ├── src/                             # config / detector / policy / runner / reviewers / hitl / release / store / entries
     └── tests/                           # Unit & red-team regression tests built on node:test

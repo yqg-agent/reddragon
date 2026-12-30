@@ -21,4 +21,4 @@ Label any of the following as `Important` (blocking merge):
 
 ## Ignored Scope
 
-- Archived external reference originals under `doc/references/`, `doc/design/*.pdf`, auto-generated lockfiles, and pure style issues already covered by formatters or linters.
+- External reference digests under `doc/references/`, auto-generated lockfiles, and pure style issues already covered by formatters or linters.

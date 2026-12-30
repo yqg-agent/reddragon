@@ -26,7 +26,7 @@ npx @yqg-agent/reddragon doctor
 
 * `doc/design/REDDRAGON_DESIGN.md` (中文: [REDDRAGON_DESIGN.zh-CN.md](./doc/design/REDDRAGON_DESIGN.zh-CN.md)) — overall architecture design (5-layer decoupling, trust boundaries, durable state machine, and roadmap)
 * `doc/specs/` — six engineering contract specs (English primary, each paired with a `*.zh-CN.md` companion): `HARNESS_SPEC`, `RISK_POLICY`, `SECURITY_GATE`, `ESCALATION_PROTOCOL`, `RELEASE_PLAYBOOK`, `METRICS_GUARDRAILS`
-* `doc/references/` — original links and concise summaries of 4 reference articles
+* `doc/references/` ([README.md](./doc/references/README.md)) — curated index of 15 cross-vendor engineering references & open standards plus 5 upstream feeds
 * `presets/` — three environment preset baselines (`public-cloud.yaml`, `local-solo.yaml`, `airgapped-enterprise.yaml`)
 * `policies/` — machine-readable policy configs (`risk-policy.yaml`, `security-policy.yaml`, `reliability-checklist.yaml`, offline `semgrep/baseline.yml`)
 * `harness/` — sandbox Dockerfiles (including immutable `Dockerfile.gate`), multi-agent adapters (`adapters/`), and bilingual instruction linter (`prompt-audit/`)
