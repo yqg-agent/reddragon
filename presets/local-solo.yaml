@@ -1,5 +1,5 @@
-# RedDragon 预设：local-solo（本机个人开发）
-# 适用于本机 Docker / Podman + 本地 Ollama / oMLX / vLLM 回环推理服务
+# RedDragon preset: local-solo (local developer workstation)
+# For local Docker / Podman + loopback Ollama / oMLX / vLLM inference endpoints
 schema_version: "1.0"
 name: "local-solo"
 runner_mode: "local"

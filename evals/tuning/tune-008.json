@@ -1,7 +1,7 @@
 {
   "id": "tune-008",
   "kind": "negative",
-  "expected_bug_summary": "新增独立单元测试文件且断言覆盖完整边界",
+  "expected_bug_summary": "Added standalone unit test file covering edge cases with full assertions",
   "expected_file": "tests/parser.test.ts",
   "expected_keywords": [],
   "source_pr": "synthetic#clean-test"

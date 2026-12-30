@@ -1,38 +1,45 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveAssetPath } from "./assets.js";
 import { loadEffectiveConfigBundle } from "./config/loader.js";
 import { detectRepoToolchains } from "./detector/toolchain-detector.js";
-import { executeSoloL2Confirm, GATE_EXIT_CODES, writeGithubStepSummary } from "./hitl/github-pr-provider.js";
-import { safeGit } from "./policy/trusted-policy.js";
 import { buildCiDualReviewFromEnv, runCiGate } from "./entries/ci-entry.js";
+import { executeSoloL2Confirm, GATE_EXIT_CODES, writeGithubStepSummary } from "./hitl/github-pr-provider.js";
+import { msg } from "./i18n.js";
+import { safeGit } from "./policy/trusted-policy.js";
 
-/** 解析 Node 版本元组 [major, minor, patch] */
+/** Parses Node.js version tuple [major, minor, patch]. */
 export function parseNodeVersion(versionStr = process.versions.node): [number, number, number] {
   const parts = versionStr.split(".").map((n) => Number.parseInt(n, 10) || 0);
   return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
 }
 
-/** 基础运行版本校验（init / doctor / gate 无状态模式需要 Node >= 20.11.0） */
+/** Minimum runtime check (init / doctor / stateless gate require Node >= 20.11.0). */
 export function checkMinimumNodeVersion(versionStr = process.versions.node): { ok: boolean; message?: string } {
   const [major, minor] = parseNodeVersion(versionStr);
   if (major > 20 || (major === 20 && minor >= 11)) return { ok: true };
   return {
     ok: false,
-    message: `RedDragon 要求 Node.js >= 20.11.0，当前版本为 v${versionStr}，请升级至 Node 22 LTS。`,
+    message: msg(
+      `RedDragon requires Node.js >= 20.11.0 (detected v${versionStr}). Please upgrade to Node 22 LTS.`,
+      `RedDragon 要求 Node.js >= 20.11.0，当前版本为 v${versionStr}，请升级至 Node 22 LTS。`
+    ),
   };
 }
 
-/** SQLite 持久态命令守卫（dispatch / callback-server / release 需 Node >= 22.5.0） */
+/** SQLite runtime guard (dispatch / callback-server / release require Node >= 22.5.0). */
 export function checkSqliteRuntime(versionStr = process.versions.node): { ok: boolean; message?: string } {
   const [major, minor] = parseNodeVersion(versionStr);
   if (major > 22 || (major === 22 && minor >= 5)) return { ok: true };
   return {
     ok: false,
-    message: `该命令依赖 Node.js >= 22.5.0 内置的 node:sqlite，当前版本为 v${versionStr}，请升级至 Node 22 LTS 或使用 Docker 镜像运行。`,
+    message: msg(
+      `This command requires built-in node:sqlite (Node.js >= 22.5.0; detected v${versionStr}). Upgrade to Node 22 LTS or run inside the Docker image.`,
+      `该命令依赖 Node.js >= 22.5.0 内置的 node:sqlite，当前版本为 v${versionStr}，请升级至 Node 22 LTS 或使用 Docker 镜像运行。`
+    ),
   };
 }
 
@@ -43,7 +50,24 @@ function parseFlag(argv: string[], name: string): string | undefined {
 }
 
 function printHelp(): void {
-  console.log(`RedDragon v0.1.0 — 面向中文研发团队的 Agent 无关研发治理与验证控制面
+  console.log(
+    msg(
+      `RedDragon v0.1.0 — Agent-Agnostic Governance & Verification Control Plane
+
+Usage:
+  reddragon <command> [options]
+
+Commands:
+  init        Detect toolchain and generate .reddragon/config.yaml, approvers.yaml, policy templates, and a ~20-line gate workflow
+  doctor      Verify Git, Node, Docker, Gitleaks, Semgrep, and bundled asset integrity
+  gate        Run the trusted gate (stateless github-pr mode with exit codes 0/10/11/12/13/40)
+  confirm-l2  Manually confirm L2 under mode: solo option B and record an immutable reddragon/l2-approval check run
+  dispatch    Launch an isolated sandbox to run a single task (requires Node.js >= 22.5.0 with built-in node:sqlite)
+
+Environment:
+  REDDRAGON_LANG=en|zh-CN   Runtime output language (default: en)
+`,
+      `RedDragon v0.1.0 — Agent 无关研发治理与验证控制面
 
 用法：
   reddragon <command> [options]
@@ -54,7 +78,12 @@ function printHelp(): void {
   gate        执行可信门禁（支持无状态 github-pr 模式与 6 档标准退出码 0/10/11/12/13/40）
   confirm-l2  mode: solo 方案 B 下手动确认 L2 并写入不可变 reddragon/l2-approval 凭证
   dispatch    拉起隔离沙箱执行单个任务（需 Node.js >= 22.5.0 内置 node:sqlite）
-`);
+
+环境变量：
+  REDDRAGON_LANG=en|zh-CN   运行时输出语言（默认：en）
+`
+    )
+  );
 }
 
 function cmdInit(argv: string[]): void {
@@ -67,24 +96,29 @@ function cmdInit(argv: string[]): void {
   const copyTemplate = (assetRel: string, destRel: string, executable = false) => {
     const dest = resolve(targetDir, destRel);
     if (existsSync(dest) && !force) {
-      console.log(`[init] 跳过已存在文件: ${destRel}（使用 --force 覆盖）`);
+      console.log(
+        msg(
+          `[init] Skipping existing file: ${destRel} (use --force to overwrite)`,
+          `[init] 跳过已存在文件: ${destRel}（使用 --force 覆盖）`
+        )
+      );
       return;
     }
     mkdirSync(resolve(dest, ".."), { recursive: true });
     copyFileSync(resolveAssetPath(assetRel), dest);
     if (executable) chmodSync(dest, 0o755);
-    console.log(`[init] 已生成: ${destRel}`);
+    console.log(msg(`[init] Generated: ${destRel}`, `[init] 已生成: ${destRel}`));
   };
 
   const writeIfAbsent = (destRel: string, content: string) => {
     const dest = resolve(targetDir, destRel);
     if (existsSync(dest) && !force) {
-      console.log(`[init] 跳过已存在文件: ${destRel}`);
+      console.log(msg(`[init] Skipping existing file: ${destRel}`, `[init] 跳过已存在文件: ${destRel}`));
       return;
     }
     mkdirSync(resolve(dest, ".."), { recursive: true });
     writeFileSync(dest, content, "utf-8");
-    console.log(`[init] 已生成: ${destRel}`);
+    console.log(msg(`[init] Generated: ${destRel}`, `[init] 已生成: ${destRel}`));
   };
 
   copyTemplate("policies/risk-policy.yaml", "policies/risk-policy.yaml");
@@ -97,7 +131,7 @@ function cmdInit(argv: string[]): void {
 
   writeIfAbsent(
     ".reddragon/config.yaml",
-    `schema_version: "1.0"\npreset: "${preset}"\n\nhitl:\n  provider: "github-pr"\n  approvers_file: ".reddragon/approvers.yaml"\n\n# 探测到的主技术栈: ${detected}\nmodels:\n  coding: ""\n  bug_scanner: ""\n  voter: ""\n  security_reviewer: ""\n`
+    `schema_version: "1.0"\npreset: "${preset}"\n\nhitl:\n  provider: "github-pr"\n  approvers_file: ".reddragon/approvers.yaml"\n\n# Detected primary toolchain: ${detected}\nmodels:\n  coding: ""\n  bug_scanner: ""\n  voter: ""\n  security_reviewer: ""\n`
   );
   writeIfAbsent(
     ".reddragon/approvers.yaml",
@@ -136,7 +170,7 @@ jobs:
       checks: write
       contents: read
       pull-requests: write
-    uses: yqg-agent/reddragon/.github/workflows/reusable-gate.yml@main # 生产环境请替换为 40 位完整 Commit SHA
+    uses: yqg-agent/reddragon/.github/workflows/reusable-gate.yml@main # Pin to a 40-char commit SHA in production
     with:
       preset: ${preset}
       gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774" # 0.1.0-rc.2 (linux/amd64)
@@ -151,7 +185,7 @@ jobs:
       checks: write
       contents: read
       pull-requests: read
-    uses: yqg-agent/reddragon/.github/workflows/reusable-confirm-l2.yml@main # 生产环境请替换为 40 位完整 Commit SHA
+    uses: yqg-agent/reddragon/.github/workflows/reusable-confirm-l2.yml@main # Pin to a 40-char commit SHA in production
     with:
       gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774" # 0.1.0-rc.2 (linux/amd64)
       pr_number: \${{ inputs.pr_number }}
@@ -159,7 +193,12 @@ jobs:
       reason: \${{ inputs.reason }}
 `
   );
-  console.log(`[init] 初始化完成（主技术栈探测为 ${detected}，预设 ${preset}）。请按需编辑 .reddragon/config.yaml 与 approvers.yaml。`);
+  console.log(
+    msg(
+      `[init] Done (detected toolchain: ${detected}, preset: ${preset}). Edit .reddragon/config.yaml and approvers.yaml as needed.`,
+      `[init] 初始化完成（主技术栈探测为 ${detected}，预设 ${preset}）。请按需编辑 .reddragon/config.yaml 与 approvers.yaml。`
+    )
+  );
 }
 
 function checkBin(
@@ -186,7 +225,13 @@ function checkBin(
 function cmdDoctor(): void {
   const checks = [
     { name: "node", val: `v${process.versions.node}`, required: true },
-    { name: "node:sqlite (>=22.5)", val: checkSqliteRuntime().ok ? "可用" : "不可用（仅影响 dispatch/release）", required: false },
+    {
+      name: "node:sqlite (>=22.5)",
+      val: checkSqliteRuntime().ok
+        ? msg("available", "可用")
+        : msg("unavailable (only affects dispatch/release)", "不可用（仅影响 dispatch/release）"),
+      required: false,
+    },
     { name: "git", val: checkBin("git"), required: true },
     { name: "docker", val: checkBin("docker"), required: false },
     { name: "gitleaks", val: checkBin("gitleaks", ["version"]), required: false },
@@ -200,17 +245,29 @@ function cmdDoctor(): void {
     },
   ];
   let failed = false;
-  console.log("=== RedDragon 环境自检 (doctor) ===");
+  console.log(msg("=== RedDragon Environment Check (doctor) ===", "=== RedDragon 环境自检 (doctor) ==="));
   for (const c of checks) {
     const ok = Boolean(c.val);
-    console.log(`  [${ok ? "OK" : c.required ? "FAIL" : "WARN"}] ${c.name}: ${c.val ?? "未安装"}`);
+    console.log(
+      `  [${ok ? "OK" : c.required ? "FAIL" : "WARN"}] ${c.name}: ${c.val ?? msg("not installed", "未安装")}`
+    );
     if (!ok && c.required) failed = true;
   }
   try {
     const semgrepRule = resolveAssetPath("policies/semgrep/baseline.yml");
-    console.log(`  [OK] 离线 Semgrep 基线规则: ${semgrepRule}`);
+    console.log(
+      msg(
+        `  [OK] Offline Semgrep baseline rules: ${semgrepRule}`,
+        `  [OK] 离线 Semgrep 基线规则: ${semgrepRule}`
+      )
+    );
   } catch (err) {
-    console.log(`  [FAIL] 离线 Semgrep 基线规则: ${err instanceof Error ? err.message : String(err)}`);
+    console.log(
+      msg(
+        `  [FAIL] Offline Semgrep baseline rules: ${err instanceof Error ? err.message : String(err)}`,
+        `  [FAIL] 离线 Semgrep 基线规则: ${err instanceof Error ? err.message : String(err)}`
+      )
+    );
     failed = true;
   }
   if (failed) process.exit(1);
@@ -222,7 +279,12 @@ async function cmdGate(argv: string[]): Promise<void> {
   const baseSha = parseFlag(argv, "--base-sha");
   const headSha = parseFlag(argv, "--head-sha");
   if (!prRepoDir || !trustedRepoDir || !baseSha || !headSha) {
-    console.error("缺少必填参数：--pr-repo-dir / --trusted-repo-dir / --base-sha / --head-sha");
+    console.error(
+      msg(
+        "Missing required flags: --pr-repo-dir / --trusted-repo-dir / --base-sha / --head-sha",
+        "缺少必填参数：--pr-repo-dir / --trusted-repo-dir / --base-sha / --head-sha"
+      )
+    );
     process.exit(2);
   }
   const trustedRef = parseFlag(argv, "--trusted-ref") ?? "HEAD";
@@ -264,7 +326,12 @@ async function cmdConfirmL2(argv: string[]): Promise<void> {
   const failedRunIdRaw = parseFlag(argv, "--failed-gate-run-id");
 
   if (!repo || !token || !actor || !Number.isFinite(prNumber)) {
-    console.error("缺少必填环境或参数：GITHUB_REPOSITORY / GH_TOKEN / GITHUB_ACTOR / --pr-number");
+    console.error(
+      msg(
+        "Missing required env/flags: GITHUB_REPOSITORY / GH_TOKEN / GITHUB_ACTOR / --pr-number",
+        "缺少必填环境或参数：GITHUB_REPOSITORY / GH_TOKEN / GITHUB_ACTOR / --pr-number"
+      )
+    );
     process.exit(2);
   }
   const bundle = loadEffectiveConfigBundle({ repoDir: trustedRepoDir, trustedRef });
@@ -287,11 +354,11 @@ async function cmdDispatch(argv: string[]): Promise<void> {
     console.error(`[reddragon:dispatch] ${guard.message}`);
     process.exit(2);
   }
-  // 懒加载含 node:sqlite 的模块，确保 Node 20.11~22.4 运行 init/doctor/gate 不崩溃
+  // Lazily import modules using node:sqlite so init/doctor/gate work on Node 20.11–22.4.
   const { runDispatch, prepareIsolatedSandboxClone } = await import("./entries/dispatch.js");
   const sourceRepoDir = parseFlag(argv, "--repo-dir") ?? process.cwd();
   const taskId = parseFlag(argv, "--task-id") ?? `RD-LOCAL-${Date.now()}`;
-  const objective = parseFlag(argv, "--objective") ?? "本地验证任务";
+  const objective = parseFlag(argv, "--objective") ?? msg("Local verification task", "本地验证任务");
   const baseBranch = parseFlag(argv, "--base-branch") ?? "main";
   const dryRun = argv.includes("--dry-run");
   const alreadyIsolated = argv.includes("--isolated");
@@ -375,15 +442,25 @@ export async function runCli(argv: string[]): Promise<void> {
     await cmdDispatch(rest);
     return;
   }
-  console.error(`未知命令: ${cmd}。请运行 reddragon --help 查看可用命令。`);
+  console.error(
+    msg(
+      `Unknown command: ${cmd}. Run \`reddragon --help\` to list available commands.`,
+      `未知命令: ${cmd}。请运行 reddragon --help 查看可用命令。`
+    )
+  );
   process.exit(2);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   runCli(process.argv.slice(2)).catch((err) => {
-    const msg = err instanceof Error ? err.message : String(err);
-    writeGithubStepSummary(`### RedDragon 执行异常：[INFRA_ERROR]\n\n- ${msg}`);
-    console.error("[reddragon] 执行失败:", msg);
+    const detail = err instanceof Error ? err.message : String(err);
+    writeGithubStepSummary(
+      msg(
+        `### RedDragon Execution Error: [INFRA_ERROR]\n\n- ${detail}`,
+        `### RedDragon 执行异常：[INFRA_ERROR]\n\n- ${detail}`
+      )
+    );
+    console.error(msg("[reddragon] Execution failed:", "[reddragon] 执行失败:"), detail);
     process.exit(GATE_EXIT_CODES.INFRA_ERROR);
   });
 }

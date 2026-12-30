@@ -1,35 +1,39 @@
-# 贡献指南（CONTRIBUTING）
+# Contributing Guide (CONTRIBUTING)
 
-欢迎参与 RedDragon 的设计与开发！本指南约定 `v0.1.0` 阶段的核心工程规范。
+Welcome to RedDragon! This guide defines the core engineering conventions for `v0.1.0`.
 
-## 定位与语言约定
+## Positioning & Language Policy
 
-* **目标受众**：面向中文研发团队的 Agent 无关全自动研发治理与验证控制面。
-* **人类可读文本**：文档、代码注释、日志、报错提示、PR 摘要评论与飞书卡片统一使用**简体中文**，复杂逻辑注释重点解释“**为什么**”。
-* **机器可解析协议**：CLI 退出码（`0/10/11/12/13/40`）、Check Run 标题前缀（`[PASS]` / `[BLOCKED:REVIEW]` 等）、YAML/JSON Schema 字段名与审计事件枚举保持稳定英文常量。
+* **Audience**: Open-source, agent-agnostic autonomous R&D governance and verification control plane (English-first, with optional Simplified Chinese support).
+* **Primary language (English)**: Documentation, code comments, logs, error messages, CLI output, PR summary comments, and default review prompts are written in **English**. Complex logic comments should focus on **why**.
+* **Optional Chinese support**:
+  * Runtime outputs (CLI, PR summary, policy diff guard, Feishu cards) can be switched to Simplified Chinese with `REDDRAGON_LANG=zh-CN` via the zero-dependency `orchestrator/src/i18n.ts` dictionary.
+  * Architecture and engineering specs under `doc/design/` and `doc/specs/` keep `*.zh-CN.md` companions alongside the English primaries.
+  * Issues and Discussions in Chinese are welcome; PR titles, commit messages, and code should stay in English.
+* **Machine-readable protocols**: CLI exit codes (`0/10/11/12/13/40`), Check Run title prefixes (`[PASS]` / `[BLOCKED:REVIEW]`, etc.), YAML/JSON schema keys, and audit event enums remain stable English constants.
 
-## 开发与测试栈（硬约束）
+## Development & Test Stack (Hard Constraints)
 
-* **Node.js**：无状态命令（`init` / `doctor` / `gate`）要求 `>= 20.11.0`；持久化命令（`dispatch` / `callback-server` / `release`）依赖内置 `node:sqlite`，要求 `>= 22.5.0`。
-* **测试框架**：严格使用 Node.js 内置 `node:test` + `node:assert/strict`（`node --import tsx --test tests/*.test.ts`）。
-* **禁止引入高风险或原生编译依赖**：**严禁引入 `vitest` 或 `better-sqlite3`**，合并前必须保证 `npm audit` 为 `0 vulnerabilities`。
+* **Node.js**: Stateless commands (`init` / `doctor` / `gate`) require `>= 20.11.0`; persistent commands (`dispatch` / `callback-server` / `release`) rely on built-in `node:sqlite` and require `>= 22.5.0`.
+* **Test framework**: Use Node.js built-in `node:test` + `node:assert/strict` (`node --import tsx --test tests/*.test.ts`).
+* **No high-risk or native-build dependencies**: Do **not** add `vitest`, `better-sqlite3`, or heavy i18n frameworks. `npm audit` must report `0 vulnerabilities` before merging.
 
-## 本地验证命令
+## Local Verification Commands
 
 ```bash
-# 端到端自检（prompt-audit + tsc 严格检查 + 全量单元/红队测试）
+# End-to-end self-check (prompt-audit + strict tsc + full unit/red-team test suite)
 ./skills/verify/run.sh
 
-# 打包校验
+# Packaging validation
 cd orchestrator && npm run build:pkg && npm pack --dry-run && npm audit
 ```
 
-## 分支与提交规范
+## Branch & Commit Conventions
 
-* 所有 PR 须遵循 **Conventional Commits**（简体中文描述），例如：
+* All PRs should follow **Conventional Commits** (in English), for example:
   * `feat(hitl): ...`
   * `fix(security): ...`
   * `docs: ...`
   * `test(config): ...`
-* **受保护路径**：`CODEOWNERS`、`.github/workflows/**`、`.reddragon/**`、`policies/**`、`skills/verify/**`、`AGENTS.md`、`REVIEW.md` 变更默认升为 **L2** 需人工双审。
-* 测试失败时应修复根因，严禁通过 `.skip`、删除断言或放宽覆盖率阈值让门禁变绿。
+* **Protected paths**: Changes to `CODEOWNERS`, `.github/workflows/**`, `.reddragon/**`, `policies/**`, `skills/verify/**`, `AGENTS.md`, and `REVIEW.md` escalate to **L2** and require dual human review.
+* Fix root causes when tests fail; do not use `.skip`, delete assertions, or relax coverage thresholds to turn gates green.

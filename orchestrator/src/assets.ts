@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { msg } from "./i18n.js";
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
-// 无论在 src/ 还是 dist/ 下运行，包根目录都是上一级（orchestrator/）
+// Regardless of running from src/ or dist/, the package root is one level up (orchestrator/).
 const PACKAGE_ROOT = resolve(MODULE_DIR, "..");
 
 export interface AssetManifest {
@@ -12,7 +13,7 @@ export interface AssetManifest {
   files: Record<string, string>;
 }
 
-/** 返回按确定性优先级排列的 3 个资产候选根目录（严禁依赖 process.cwd()） */
+/** Returns 3 deterministic candidate asset roots (never depends on process.cwd()). */
 export function getAssetRootCandidates(): string[] {
   const candidates: string[] = [];
   if (process.env.REDDRAGON_ASSETS_DIR) {
@@ -24,10 +25,10 @@ export function getAssetRootCandidates(): string[] {
 }
 
 /**
- * 三级确定性资产定位器：
- * 1. REDDRAGON_ASSETS_DIR（Docker 门禁镜像固定为 /opt/reddragon/assets）
- * 2. orchestrator/bundled-assets（npx @yqg-agent/reddragon 安装态）
- * 3. 仓库根目录（开发态与 node:test 单测运行态）
+ * Three-tier deterministic asset resolver:
+ * 1. REDDRAGON_ASSETS_DIR (fixed to /opt/reddragon/assets inside the Docker gate image)
+ * 2. orchestrator/bundled-assets (installed via npx @yqg-agent/reddragon)
+ * 3. Repository root (local development and node:test runs)
  */
 export function resolveAssetPath(relPath: string): string {
   const normalized = relPath.replace(/^\/+/, "");
@@ -37,11 +38,14 @@ export function resolveAssetPath(relPath: string): string {
     if (existsSync(full)) return full;
   }
   throw new Error(
-    `未找到关键资产 "${normalized}" (Fail-Fast)，已依次尝试: ${candidates.join(", ")}`
+    msg(
+      `Required asset "${normalized}" not found (Fail-Fast). Tried: ${candidates.join(", ")}`,
+      `未找到关键资产 "${normalized}" (Fail-Fast)，已依次尝试: ${candidates.join(", ")}`
+    )
   );
 }
 
-/** 若存在 bundled-assets/manifest.json，校验每个打包资产的 SHA-256 完整性 */
+/** Verifies SHA-256 integrity of every bundled asset if bundled-assets/manifest.json exists. */
 export function verifyAssetManifest(assetsRoot?: string): {
   checked: number;
   ok: boolean;
@@ -60,12 +64,12 @@ export function verifyAssetManifest(assetsRoot?: string): {
     checked += 1;
     const filePath = resolve(root, rel);
     if (!existsSync(filePath)) {
-      mismatches.push(`缺失文件: ${rel}`);
+      mismatches.push(msg(`Missing file: ${rel}`, `缺失文件: ${rel}`));
       continue;
     }
     const actualHash = createHash("sha256").update(readFileSync(filePath)).digest("hex");
     if (actualHash !== expectedHash) {
-      mismatches.push(`摘要不匹配: ${rel}`);
+      mismatches.push(msg(`Digest mismatch: ${rel}`, `摘要不匹配: ${rel}`));
     }
   }
   return { checked, ok: mismatches.length === 0, mismatches };

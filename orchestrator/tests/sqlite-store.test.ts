@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { SqliteStateStore } from "../src/store/sqlite-store.js";
 
-describe("SqliteStateStore 持久化与并发互斥测试", () => {
+describe("SqliteStateStore persistence and concurrency locks", () => {
   let tempDir: string;
   let dbPath: string;
   let store: SqliteStateStore;
@@ -21,7 +21,7 @@ describe("SqliteStateStore 持久化与并发互斥测试", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it("支持任务持久化并在重新打开数据库后无损恢复", () => {
+  it("persists tasks losslessly across database reopen", () => {
     store.upsertTask({
       task_id: "RD-001",
       repo: "yqg-agent/reddragon",
@@ -39,7 +39,7 @@ describe("SqliteStateStore 持久化与并发互斥测试", () => {
     });
     store.close();
 
-    // 模拟进程重启后重开 SQLite
+    // Simulate process restart by reopening SQLite.
     store = new SqliteStateStore(dbPath);
     const loaded = store.getTask("RD-001");
     assert.ok(loaded);
@@ -48,7 +48,7 @@ describe("SqliteStateStore 持久化与并发互斥测试", () => {
     assert.deepEqual(loaded.locked_paths, ["orchestrator/src"]);
   });
 
-  it("路径互斥锁应拦截重叠目录并在释放后允许重新获取", () => {
+  it("blocks overlapping directories with path mutex locks and allows re-acquire after release", () => {
     store.upsertTask({
       task_id: "RD-A",
       repo: "repo",
@@ -82,15 +82,15 @@ describe("SqliteStateStore 持久化与并发互斥测试", () => {
 
     assert.equal(store.acquirePathLocks("repo", "RD-A", ["orchestrator/src"]).acquired, true);
 
-    // 子目录冲突
+    // Subdirectory conflict.
     const conflict = store.acquirePathLocks("repo", "RD-B", ["orchestrator/src/policy"]);
     assert.equal(conflict.acquired, false);
     assert.equal(conflict.conflicts[0]?.heldBy, "RD-A");
 
-    // 互不重叠目录允许并发
+    // Non-overlapping directories may lock concurrently.
     assert.equal(store.acquirePathLocks("repo", "RD-B", ["doc/specs"]).acquired, true);
 
-    // 释放 RD-A 后可获取
+    // Acquirable once RD-A releases its locks.
     store.releasePathLocks("RD-A");
     assert.equal(
       store.acquirePathLocks("repo", "RD-B", ["orchestrator/src/policy"]).acquired,
@@ -98,7 +98,7 @@ describe("SqliteStateStore 持久化与并发互斥测试", () => {
     );
   });
 
-  it("审批计数绑定 head_sha 且同一审批人去重，回调事件支持防重放", () => {
+  it("binds approvals to head_sha, deduplicates per approver, and blocks event replays", () => {
     store.upsertTask({
       task_id: "RD-002",
       repo: "repo",
@@ -123,7 +123,7 @@ describe("SqliteStateStore 持久化与并发互斥测试", () => {
       feishu_open_id: "ou_alice",
       role: "module_owner",
       decision: "APPROVE",
-      comment: "通过",
+      comment: "approved",
     });
     const dup = store.recordApproval({
       task_id: "RD-002",
@@ -133,19 +133,19 @@ describe("SqliteStateStore 持久化与并发互斥测试", () => {
       feishu_open_id: "ou_alice",
       role: "module_owner",
       decision: "APPROVE",
-      comment: "重复点击",
+      comment: "duplicate click",
     });
     assert.equal(first, true);
     assert.equal(dup, false);
     assert.equal(store.countApprovals("RD-002", "sha1", "MERGE"), 1);
-    // 新 Commit SHA 下旧审批自动归零
+    // Count resets to 0 on a new commit SHA.
     assert.equal(store.countApprovals("RD-002", "sha2", "MERGE"), 0);
 
     assert.equal(store.markEventProcessed("evt-1", "feishu"), true);
     assert.equal(store.markEventProcessed("evt-1", "feishu"), false);
   });
 
-  it("审计流水按顺序记录并可查询", () => {
+  it("records and queries audit events in order", () => {
     store.appendAuditEvent("RD-003", "STATE_CHANGE", { from: "INTAKE", to: "QUEUED" });
     store.appendAuditEvent("RD-003", "HOST_AUDIT", { ok: true });
     const events = store.listAuditEvents("RD-003");

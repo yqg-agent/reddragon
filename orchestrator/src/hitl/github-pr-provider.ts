@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
+import { msg } from "../i18n.js";
 import type { ApproversConfig, EscalationCardPayload, RiskLevel } from "../types.js";
 import type { HitlProvider } from "./provider.js";
 
-/** GitHub Actions 官方 App ID（用于校验 Check Run 来源防伪造） */
+/** Official GitHub Actions App ID (used to verify Check Run provenance against spoofing). */
 export const GITHUB_ACTIONS_APP_ID = 15368;
 
-/** 机器可解析的标准门禁退出码 */
+/** Machine-parseable standard gate exit codes. */
 export const GATE_EXIT_CODES = {
   PASS: 0,
   BLOCKED_DETERMINISTIC: 10,
@@ -18,13 +19,13 @@ export const GATE_EXIT_CODES = {
 
 export type GateExitCode = (typeof GATE_EXIT_CODES)[keyof typeof GATE_EXIT_CODES];
 
-/** 计算有效变更文件路径排序指纹（8 位十六进制），用于跨重开 PR 的轻量防抽奖计数 */
+/** Computes a deterministic 8-hex-char fingerprint of sorted changed file paths. */
 export function computeFilesSig(changedFiles: string[]): string {
   const sorted = [...new Set(changedFiles)].sort().join("\n");
   return createHash("sha256").update(sorted, "utf-8").digest("hex").slice(0, 8);
 }
 
-/** 构造机器可解析的 Check Run output.title */
+/** Builds a machine-parseable Check Run output.title. */
 export function formatCheckRunTitle(
   prefix:
     | "[PASS]"
@@ -39,7 +40,7 @@ export function formatCheckRunTitle(
   return `${prefix}[sig:${filesSig}]`;
 }
 
-/** 将完整中文门禁报告无条件追加写入 Runner 本地 GITHUB_STEP_SUMMARY（只读 Token / Fork 均 100% 可写） */
+/** Unconditionally appends the full Markdown gate report to runner-local GITHUB_STEP_SUMMARY (always writable). */
 export function writeGithubStepSummary(
   markdown: string,
   summaryPath = process.env.GITHUB_STEP_SUMMARY
@@ -93,7 +94,7 @@ async function githubRequest<T>(
         const errBody = (await res.json()) as { message?: string };
         if (errBody.message) message = errBody.message;
       } catch {
-        // 忽略非 JSON 错误体
+        // Ignore non-JSON error bodies.
       }
       return { status: res.status, data: null, rateLimitRemaining, message };
     }
@@ -130,9 +131,9 @@ export interface ApprovalEvaluation {
 }
 
 /**
- * 零基础设施 github-pr 审批裁决：
- * - mode: team：要求独立自然人 >= requiredApprovals，且 L2 必需角色由不同人覆盖；
- * - mode: solo：允许独立 Bot 提 PR 后维护者原生 Approve，或维护者本人提 PR 后通过 workflow_dispatch 写入 [SOLO_CONFIRMED]。
+ * Zero-infrastructure github-pr approval evaluation:
+ * - mode: team: requires distinct human approvers >= requiredApprovals covering all required L2 roles;
+ * - mode: solo: allows maintainer native approval on Bot PRs, or [SOLO_CONFIRMED] via workflow_dispatch on maintainer PRs.
  */
 export async function evaluateGithubPrApprovals(params: {
   ctx: GithubApiContext;
@@ -160,16 +161,19 @@ export async function evaluateGithubPrApprovals(params: {
       coveredRoles: [],
       missingRoles: requiredRoles,
       soloConfirmed: false,
-      reason: `拉取 PR Reviews 失败 (${reviewsRes.status}): ${reviewsRes.message ?? "unknown"}`,
+      reason: msg(
+        `Failed to fetch PR reviews (${reviewsRes.status}): ${reviewsRes.message ?? "unknown"}`,
+        `拉取 PR Reviews 失败 (${reviewsRes.status}): ${reviewsRes.message ?? "unknown"}`
+      ),
     };
   }
 
-  // 每位审批人仅取最新一条非 DISMISSED 表态
+  // Keep only the latest non-DISMISSED review per user.
   const latestByUser = new Map<string, PrReviewRecord>();
   for (const r of reviewsRes.data) {
     const login = r.user?.login;
-    if (!login || r.user?.type !== "User") continue; // 禁 Bot 计票
-    if (login === prAuthorLogin) continue; // 禁作者自批
+    if (!login || r.user?.type !== "User") continue; // Disallow bot votes.
+    if (login === prAuthorLogin) continue; // Disallow self-approval.
     if (r.state === "DISMISSED") continue;
     const prev = latestByUser.get(login);
     if (!prev || (r.submitted_at ?? "") >= (prev.submitted_at ?? "")) {
@@ -195,11 +199,14 @@ export async function evaluateGithubPrApprovals(params: {
         coveredRoles: requiredRoles,
         missingRoles: [],
         soloConfirmed: false,
-        reason: `单人维护者 @${maintainer} 已在当前 Commit 原生批准。`,
+        reason: msg(
+          `Solo maintainer @${maintainer} natively approved the current commit.`,
+          `单人维护者 @${maintainer} 已在当前 Commit 原生批准。`
+        ),
       };
     }
 
-    // 核验 workflow_dispatch confirm-l2 写入的不可变 Check Run 凭证
+    // Verify immutable Check Run credential written by workflow_dispatch confirm-l2.
     const soloRes = await githubRequest<{ check_runs?: CheckRunRecord[] }>(
       ctx,
       `/repos/${ctx.repo}/commits/${headSha}/check-runs?check_name=${encodeURIComponent("reddragon/l2-approval")}&filter=latest&per_page=10`
@@ -221,19 +228,24 @@ export async function evaluateGithubPrApprovals(params: {
       missingRoles: confirmed ? [] : requiredRoles,
       soloConfirmed: confirmed,
       reason: confirmed
-        ? `已检测到单人维护者 @${maintainer} 的 [SOLO_CONFIRMED] 不可变凭证。`
-        : `等待单人维护者 @${maintainer ?? "(未配置)"} 审批或触发 confirm-l2（head_sha: ${headSha}）。`,
+        ? msg(
+            `Detected immutable [SOLO_CONFIRMED] credential from @${maintainer}.`,
+            `已检测到单人维护者 @${maintainer} 的 [SOLO_CONFIRMED] 不可变凭证。`
+          )
+        : msg(
+            `Waiting for solo maintainer @${maintainer ?? "(unconfigured)"} approval or confirm-l2 (head_sha: ${headSha}).`,
+            `等待单人维护者 @${maintainer ?? "(未配置)"} 审批或触发 confirm-l2（head_sha: ${headSha}）。`
+          ),
     };
   }
 
-  // team 模式：严格要求不同自然人分别覆盖必需角色（即使一人兼任两角色也只能算一票）
+  // Team mode: distinct humans must cover each required role (dual-role individuals still count as one vote).
   const roleMap = approvers?.roles ?? {};
   const availableUsers = new Set(validApprovers);
   const coveredRoles: string[] = [];
   const missingRoles: string[] = [];
 
   if (requiredApprovals > 1 && requiredRoles.length > 0) {
-    // 使用简单回溯匹配检验是否存在“不同自然人 → 必需角色”的单射分配
     const matched = matchDistinctRoles(requiredRoles, roleMap, validApprovers);
     for (const role of requiredRoles) {
       if (matched.has(role)) coveredRoles.push(role);
@@ -258,8 +270,14 @@ export async function evaluateGithubPrApprovals(params: {
     missingRoles,
     soloConfirmed: false,
     reason: approved
-      ? `已收齐 ${validApprovers.length}/${Math.max(1, requiredApprovals)} 位独立审批人且必需角色已覆盖。`
-      : `当前有效审批 ${validApprovers.length}/${Math.max(1, requiredApprovals)}${missingRoles.length > 0 ? `，缺少角色 [${missingRoles.join(", ")}]` : ""}。`,
+      ? msg(
+          `Received ${validApprovers.length}/${Math.max(1, requiredApprovals)} distinct approval(s) covering all required roles.`,
+          `已收齐 ${validApprovers.length}/${Math.max(1, requiredApprovals)} 位独立审批人且必需角色已覆盖。`
+        )
+      : msg(
+          `Valid approvals: ${validApprovers.length}/${Math.max(1, requiredApprovals)}${missingRoles.length > 0 ? `, missing roles [${missingRoles.join(", ")}]` : ""}.`,
+          `当前有效审批 ${validApprovers.length}/${Math.max(1, requiredApprovals)}${missingRoles.length > 0 ? `，缺少角色 [${missingRoles.join(", ")}]` : ""}。`
+        ),
   };
 }
 
@@ -277,7 +295,7 @@ function matchDistinctRoles(
       matched.add(role);
     }
   }
-  // 若顺序贪心未全匹配，尝试更优排列（最多 2-3 个角色规模很小）
+  // If greedy matching misses a valid assignment, try DFS (role lists are tiny, typically 2-3 items).
   if (matched.size < roles.length && roles.length <= 4) {
     const best = new Set<string>();
     const dfs = (idx: number, pickedUsers: Set<string>, pickedRoles: Set<string>) => {
@@ -304,11 +322,11 @@ function matchDistinctRoles(
 }
 
 /**
- * 使用真实 GitHub REST API 调用链统计 reviewFixRounds：
+ * Counts reviewFixRounds using the real GitHub REST API chain:
  * 1. GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs?event=pull_request&status=completed&per_page=30
- * 2. 内存过滤同作者或同 PR 且 conclusion === "failure"，按 head_sha 去重最多 10 个
- * 3. 逐个查 GET /repos/{owner}/{repo}/commits/{sha}/check-runs（控 x-ratelimit-remaining >= 100）
- * 仅计数 app.id === 15368 且标题同时匹配 [BLOCKED:REVIEW] 与 [sig:<filesSig>] 的独立 SHA。
+ * 2. Filter matching author/PR failures and deduplicate up to 10 head_shas
+ * 3. Query GET /repos/{owner}/{repo}/commits/{sha}/check-runs while respecting x-ratelimit-remaining >= 100
+ * Counts only distinct SHAs where app.id === 15368 and title matches both [BLOCKED:REVIEW] and [sig:<filesSig>].
  */
 export async function countReviewFixRoundsFromGithub(params: {
   ctx: GithubApiContext;
@@ -390,7 +408,8 @@ export async function countReviewFixRoundsFromGithub(params: {
 }
 
 /**
- * 写入 Check Run（遇 HTTP 403 自动降级至 Step Summary，绝不改变门禁退出码）。
+ * Publishes a Check Run and automatically falls back to Step Summary on HTTP 403
+ * without changing the gate exit code.
  */
 export async function publishCheckRunWith403Fallback(params: {
   ctx: GithubApiContext;
@@ -415,23 +434,33 @@ export async function publishCheckRunWith403Fallback(params: {
   });
 
   if (res.status === 403) {
-    console.warn("[reddragon:report] 检测到只读 Token (HTTP 403)，Check Run 写入已自动降级至 Job Step Summary。");
+    console.warn(
+      msg(
+        "[reddragon:report] Read-only token detected (HTTP 403); Check Run write fell back to Job Step Summary.",
+        "[reddragon:report] 检测到只读 Token (HTTP 403)，Check Run 写入已自动降级至 Job Step Summary。"
+      )
+    );
     return { ok: false, downgraded403: true };
   }
   if (res.status >= 400) {
-    console.warn(`[reddragon:report] Check Run 写入失败 (HTTP ${res.status}): ${res.message ?? ""}`);
+    console.warn(
+      msg(
+        `[reddragon:report] Check Run write failed (HTTP ${res.status}): ${res.message ?? ""}`,
+        `[reddragon:report] Check Run 写入失败 (HTTP ${res.status}): ${res.message ?? ""}`
+      )
+    );
     return { ok: false, downgraded403: false };
   }
   return { ok: true, downgraded403: false };
 }
 
 /**
- * mode: solo 方案 B 确认执行器（5 条硬校验缺一不可）：
- * 1. actor === approvers.solo_policy.maintainer 且 allow_l2_single_human_confirm === true；
- * 2. 实时查询 PR 当前 head.sha 与输入的 40 位 SHA 全等（防 TOCTOU）；
- * 3. 禁止豁免 [BLOCKED:DETERMINISTIC] 与 [INFRA_ERROR]；
- * 4. reason 去除空白后至少 8 个字符；
- * 5. 写入不可变 reddragon/l2-approval Check Run 并触发最近失败 gate Run 重跑。
+ * mode: solo option B confirmation executor (all 5 checks required):
+ * 1. actor === approvers.solo_policy.maintainer and allow_l2_single_human_confirm === true;
+ * 2. Live PR head.sha matches the 40-char SHA input (prevents TOCTOU);
+ * 3. Never waive [BLOCKED:DETERMINISTIC] or [INFRA_ERROR];
+ * 4. Trimmed reason has at least 8 characters;
+ * 5. Writes immutable reddragon/l2-approval Check Run and optionally reruns the failed gate job.
  */
 export async function executeSoloL2Confirm(params: {
   ctx: GithubApiContext;
@@ -452,14 +481,29 @@ export async function executeSoloL2Confirm(params: {
   ) {
     return {
       ok: false,
-      message: `权限不足：仅 solo_policy.maintainer (@${maintainer ?? "未配置"}) 可在 allow_l2_single_human_confirm=true 时确认。`,
+      message: msg(
+        `Insufficient permission: only solo_policy.maintainer (@${maintainer ?? "unconfigured"}) may confirm when allow_l2_single_human_confirm=true.`,
+        `权限不足：仅 solo_policy.maintainer (@${maintainer ?? "未配置"}) 可在 allow_l2_single_human_confirm=true 时确认。`
+      ),
     };
   }
   if (!/^[0-9a-f]{40}$/i.test(headSha)) {
-    return { ok: false, message: "head_sha 必须是精确的 40 位十六进制 Commit SHA。" };
+    return {
+      ok: false,
+      message: msg(
+        "head_sha must be an exact 40-character hexadecimal commit SHA.",
+        "head_sha 必须是精确的 40 位十六进制 Commit SHA。"
+      ),
+    };
   }
   if (reason.trim().length < 8) {
-    return { ok: false, message: "人工核验理由至少需要 8 个字符。" };
+    return {
+      ok: false,
+      message: msg(
+        "Manual confirmation reason must be at least 8 characters.",
+        "人工核验理由至少需要 8 个字符。"
+      ),
+    };
   }
 
   const prRes = await githubRequest<{ head?: { sha?: string } }>(
@@ -469,7 +513,10 @@ export async function executeSoloL2Confirm(params: {
   if (prRes.status >= 400 || prRes.data?.head?.sha !== headSha) {
     return {
       ok: false,
-      message: `PR #${prNumber} 最新 head.sha (${prRes.data?.head?.sha ?? "unknown"}) 与输入 ${headSha} 不一致（TOCTOU 拦截）。`,
+      message: msg(
+        `PR #${prNumber} head.sha (${prRes.data?.head?.sha ?? "unknown"}) does not match input ${headSha} (TOCTOU blocked).`,
+        `PR #${prNumber} 最新 head.sha (${prRes.data?.head?.sha ?? "unknown"}) 与输入 ${headSha} 不一致（TOCTOU 拦截）。`
+      ),
     };
   }
 
@@ -486,7 +533,10 @@ export async function executeSoloL2Confirm(params: {
   if (blockedByHardRule) {
     return {
       ok: false,
-      message: "严禁豁免确定性阻断（[BLOCKED:DETERMINISTIC]）或基础设施异常（[INFRA_ERROR]）。",
+      message: msg(
+        "Waiving deterministic blocks ([BLOCKED:DETERMINISTIC]) or infrastructure errors ([INFRA_ERROR]) is forbidden.",
+        "严禁豁免确定性阻断（[BLOCKED:DETERMINISTIC]）或基础设施异常（[INFRA_ERROR]）。"
+      ),
     };
   }
 
@@ -496,10 +546,19 @@ export async function executeSoloL2Confirm(params: {
     headSha,
     conclusion: "success",
     title: `[SOLO_CONFIRMED] by @${actor}`,
-    summary: `单人维护者 @${actor} 已核验并确认 PR #${prNumber} (${headSha})。\n\n理由：${reason.trim()}`,
+    summary: msg(
+      `Solo maintainer @${actor} verified and confirmed PR #${prNumber} (${headSha}).\n\nReason: ${reason.trim()}`,
+      `单人维护者 @${actor} 已核验并确认 PR #${prNumber} (${headSha})。\n\n理由：${reason.trim()}`
+    ),
   });
   if (!writeRes.ok) {
-    return { ok: false, message: "写入 reddragon/l2-approval Check Run 失败。" };
+    return {
+      ok: false,
+      message: msg(
+        "Failed to write reddragon/l2-approval Check Run.",
+        "写入 reddragon/l2-approval Check Run 失败。"
+      ),
+    };
   }
 
   if (failedGateRunId) {
@@ -509,10 +568,16 @@ export async function executeSoloL2Confirm(params: {
       { method: "POST" }
     );
   }
-  return { ok: true, message: `已写入 [SOLO_CONFIRMED] 凭证 (${headSha})。` };
+  return {
+    ok: true,
+    message: msg(
+      `Recorded [SOLO_CONFIRMED] credential (${headSha}).`,
+      `已写入 [SOLO_CONFIRMED] 凭证 (${headSha})。`
+    ),
+  };
 }
 
-/** HitlProvider 默认零基础设施实现：将审批/升级通知写入 Step Summary 与控制台日志 */
+/** Default zero-infra HitlProvider implementation writing to Step Summary and console logs. */
 export class GithubPrHitlProvider implements HitlProvider {
   readonly name = "github-pr" as const;
 
@@ -525,8 +590,8 @@ export class GithubPrHitlProvider implements HitlProvider {
   async notify(payload: EscalationCardPayload): Promise<void> {
     const md = [
       `### [RedDragon][${payload.riskLevel}] ${payload.trigger} · ${payload.taskId}`,
-      payload.headSha ? `- 绑定提交：\`${payload.headSha}\`` : "",
-      `- 摘要：${payload.summary}`,
+      payload.headSha ? msg(`- Commit: \`${payload.headSha}\``, `- 绑定提交：\`${payload.headSha}\``) : "",
+      msg(`- Summary: ${payload.summary}`, `- 摘要：${payload.summary}`),
       ...payload.details.map((d) => `- ${d}`),
     ]
       .filter(Boolean)

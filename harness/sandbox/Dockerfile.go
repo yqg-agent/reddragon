@@ -1,8 +1,8 @@
-# Go 业务仓库沙箱镜像（从基础镜像派生）
+# Go sandbox image (derived from base image)
 ARG BASE_IMAGE=rd-sandbox-base:latest
 FROM ${BASE_IMAGE}
 
-# 请替换为企业私有化或境内合规只读 GOPROXY 地址
+# Replace with your private or compliant read-only GOPROXY mirror.
 ARG GO_PROXY=https://goproxy.cn,direct
 ENV GOPROXY=${GO_PROXY} \
     CGO_ENABLED=0 \

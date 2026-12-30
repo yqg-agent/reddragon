@@ -1,109 +1,111 @@
-# RedDragon 效能、护栏指标与 Eval 评测规范（METRICS_GUARDRAILS）
+# RedDragon Efficiency, Guardrail Metrics, and Eval Specification (METRICS_GUARDRAILS)
 
-> **产品版本**：`v0.1.0`（支持多 Preset：默认 `public-cloud` / 可选 `local-solo` 与 `airgapped-enterprise`；无 APM/灰度设施）
-> **对应目录**：`evals/`、`harness/prompt-audit/`、`orchestrator/src/reviewers/`
-> **核心原则**：**没有 Eval 盲测集就没有真正的“自进化”**；节省审批时间如果导致回滚率上升，只是把成本转移到了线上救火。
+> **中文辅助文档**: [METRICS_GUARDRAILS.zh-CN.md](./METRICS_GUARDRAILS.zh-CN.md)
+
+> **Product Version**: `v0.1.0` (supports multiple presets: default `public-cloud`, optional `local-solo` and `airgapped-enterprise`; no APM/canary infrastructure)
+> **Corresponding Directories**: `evals/`, `harness/prompt-audit/`, `orchestrator/src/reviewers/`
+> **Core Principle**: **Without a blind Eval set, there is no real "self-evolution"**; saving approval time at the cost of a higher rollback rate merely shifts effort to production firefighting.
 
 ---
 
-## 1. 双边账本：效能指标 vs 质量护栏
+## 1. Two-Sided Ledger: Efficiency Metrics vs. Quality Guardrails
 
-参考文档 3 的核心结论：衡量全自动研发系统必须同时看“省了多少人类时间”和“有没有引入更多事故”。
+Key takeaway from Reference Document 3: evaluating an autonomous R&D system requires tracking both "how much human time was saved" and "whether more incidents were introduced."
 
-### 1.1 效能账本（Efficiency Ledger）
+### 1.1 Efficiency Ledger
 
-| 指标 | 定义 | 目标参考 | 异常处理 |
+| Metric | Definition | Target Reference | Anomaly Handling |
 | :--- | :--- | :--- | :--- |
-| **每 PR 人类审批次数** | 中位数与 P95 | 中位数 ≤ 1（L0 可信作者趋近 0） | 持续偏高 → 检查风险规则是否过宽或审批卡积压 |
-| **人类评论数与等待时长** | PR 开出至人类首次决策 / 最终审批耗时 | 持续下降 | 等待 > 4h 占比上升 → 优化决策卡片信息密度 |
-| **端到端交付周期** | Issue 打标 → 合入 `main` | 持续下降 | 分阶段统计定位沙箱/CI/人工瓶颈 |
-| **首次通过率 & 3 轮内收敛率** | 评审 1 轮即过占比 / 3 轮内清零占比 | 1 轮 ≥ 70%，3 轮 ≥ 85% | 偏低 → 检查 `REVIEW.md` 噪声、`verify` 稳定性或任务拆分 |
-| **单 PR 真实平均成本** | LLM 网关账本实付美元（按风险级分桶） | 在预算内且持续优化 | 突增 → 检查死循环、上下文膨胀或模型路由 |
+| **Human approvals per PR** | Median and P95 | Median ≤ 1 (L0 trusted authors trending toward 0) | Persistently high → check if risk rules are overly broad or approval cards are backing up |
+| **Human comment count and wait time** | Time from PR open to first human decision / final approval | Continuously decreasing | Rising share waiting > 4h → improve decision-card information density |
+| **End-to-end delivery cycle** | Issue labeled → merged to `main` | Continuously decreasing | Break down by stage to locate sandbox/CI/human bottlenecks |
+| **First-pass rate & 3-round convergence rate** | Share passing review in 1 round / share cleared within 3 rounds | 1st round ≥ 70%, within 3 rounds ≥ 85% | Low → inspect `REVIEW.md` noise, `verify` stability, or task decomposition |
+| **True average cost per PR** | Actual USD billed by the LLM gateway ledger (bucketed by risk level) | Within budget and steadily optimized | Spike → check for loops, context bloat, or model routing issues |
 
-### 1.2 质量护栏账本（Quality Guardrail Ledger）
+### 1.2 Quality Guardrail Ledger
 
-| 指标 | 定义 | 健康阈值 | 异常动作（Circuit Breaker） |
+| Metric | Definition | Healthy Threshold | Anomaly Action (Circuit Breaker) |
 | :--- | :--- | :---: | :--- |
-| **生产发布回滚率（Rollback Rate）** | 生产回滚发布数 / 总生产发布数（按 7d/14d 滚动；**`STAGING_FAILED` 不计入**） | `≤ 2%` | 见 §4 自动熔断规则 |
-| **合并后 Revert 率** | 合入后 7 天内被 Revert 的 PR 占比（直接从 GitHub 提交历史统计） | 不高于人工基准线 | 逐例加入 Eval 集并复盘哪层门禁漏检 |
-| **逃逸故障率（Escaped Incidents）** | 未经探活回滚但事后确认由 Agent 变更引发的故障（关联 GitHub Bug Issue 标签统计） | 趋近于 0 | 强制复盘并补确定性测试/规则 |
-| **AI 评审有效率（Signal-to-Noise）** | 评论按用户处置分类：`已修复 / 误报 / 有意为之 / 不重要` | `已修复 ≥ 75%` | `< 60%` 立即收紧 `REVIEW.md` 与 Voter 阈值 |
-| **防作弊拦截与豁免率** | 触发 `TEST_TAMPERING` / 豁免告警频率 | 趋近于 0 | 高频触发说明任务目标不清、测试 Flaky 或提示词诱导 |
-| **出境/未授权请求拦截数** | 出网代理与 LLM 网关拦截的非白名单境外/遥测/未授权模型请求次数 | **0 放行**（阻断必记录） | 任一非预期放行视为 P0 安全事件，立即停用无头派发 |
+| **Production rollback rate** | Rolled-back production releases / total production releases (rolling 7d/14d; **`STAGING_FAILED` excluded**) | `≤ 2%` | See §4 automatic circuit-breaker rules |
+| **Post-merge revert rate** | Share of PRs reverted within 7 days of merge (computed directly from GitHub commit history) | No worse than human baseline | Add each case to the Eval set and review which gate missed it |
+| **Escaped incidents** | Incidents not caught by probe rollback but later attributed to an agent change (tracked via GitHub Bug Issue labels) | Approaching 0 | Mandatory postmortem plus deterministic test/rule additions |
+| **AI review signal-to-noise** | Comments classified by user disposition: `fixed / false_positive / intentional / not_important` | `fixed ≥ 75%` | `< 60%` → tighten `REVIEW.md` and Voter thresholds immediately |
+| **Anti-tampering interception & waiver rate** | Frequency of `TEST_TAMPERING` / waiver alerts triggered | Approaching 0 | Frequent triggers indicate unclear task goals, flaky tests, or prompt inducement |
+| **Cross-border / unauthorized request blocks** | Count of non-allowlisted cross-border, telemetry, or unauthorized model requests blocked by the egress proxy and LLM gateway | **0 allowed** (every block logged) | Any unexpected allow is a P0 security incident; immediately disable headless dispatch |
 
 ---
 
-## 2. 评审收敛规范（Convergence）
+## 2. Review Convergence Rules (Convergence)
 
-吸取参考文档 3 中“Agent 作者 + Agent 评审死循环 50 轮、59% 发现来自历史老代码”的真实教训，在 `DualReviewEngine` 中强制执行以下 5 条：
+Applying the real-world lesson from Reference Document 3 ("agent author + agent reviewer looping for 50 rounds, with 59% of findings on legacy code"), `DualReviewEngine` enforces the following 5 rules:
 
-1. **第 2+ 轮仅审增量 Diff**：第 1 轮评审 `base_sha...head_sha`；第 2 轮起**仅传入** `previous_reviewed_sha...head_sha`（增量改动）及必要的上下文函数，禁止每轮重扫全量文件。
-2. **禁止重复报旧问题**：基于 `fingerprint`（规则/文件/问题签名）去重，已提出或已被人类标记 `intentional/false_positive` 的问题绝不再报。
-3. **同类 Bug 合并提示（Class of Bug）**：若发现一处共性缺陷模式，一次性列出仓库/Diff 中所有同类位置，避免逐轮挤牙膏式修复。
-4. **Nit 硬上限**：`REVIEW.md` 强制限制单次 PR 最多保留 **3 条** Nit；且 **Agent 自动整改（`REVIEW_FIX`）默认只修 `Important` 阻断项**，不对 Nit 发起额外提交轮次（防止无休止刷 Commit）。
-5. **硬轮次上限**：超过 3 轮未收敛立即停下转 `AUTO_REMEDIATE_EXHAUSTED`，要求人类重新审视方案而非继续补丁叠补丁。
-
----
-
-## 3. 历史事故 Eval 基准集（让评审器可度量的进化）
-
-**没有基准评测，就不允许仅凭主观感觉修改 `REVIEW.md`、调整 Voter 或切换评审模型。**
-
-### 3.1 数据集结构与冷启动说明
-* **`evals/tuning/`（调优集，当前内置 8 个公开脱敏样本）**：允许用于分析漏检原因和调优 `REVIEW.md` / Prompt。
-* **`evals/holdout/`（固定盲测集，当前内置 6 个公开脱敏样本）**：**禁止**针对性拟合 Prompt，仅用于验证每次改动是否真的泛化提升（防止过拟合）。
-* **`evals/pending/`（待审核草案）**：回滚或事故自动导出的案例草案，入库前必须经过**脱敏与去标识化门禁**（剥离凭证、内网地址、客户标识与无关私有源码）并由工程师补齐标准答案。
-* **统计置信度说明**：仓库内置的 14 个样本仅为**冷启动冒烟基线**，生产团队在依据 Eval 阈值放开 L0 自动合入前建议扩充至 **≥ 30 个正负样本**。
-* **案例组成（两类缺一不可）**：
-  1. **正样本（历史真实事故/Revert PR）**：还原事故当时的 Repo 状态与 Diff，由熟悉该模块的工程师编写**一句话标准答案**（描述真实 Bug 及其位置）；只有命中核心根因才得分。
-  2. **负样本（对照组）**：规模相近、长期线上稳定运行的干净 PR，用于量化误报率与“有害建议率”（是否会诱导人或 Agent 改坏好代码）。
-
-### 3.2 分阶段召回率拆解（参考文档 4）
-禁止只看端到端一个总分，必须分开统计三个环节的召回率与精准率：
-1. **Raw Findings**：多路并发扫描器（Bug + 可靠性）原始发现率；
-2. **Post-Voter**：经独立复核投票过滤后的保留率（检测 Voter 是否误杀了真 Bug）；
-3. **Final Review**：最终输出（受严重级别映射与 Nit 上限裁剪后）的命中率。
-
-### 3.3 变更准入规则
-* 每当修改 `REVIEW.md`、投票提示词、新增规则或更换评审模型时，自动重跑 `evals/tuning/` + `evals/holdout/`；
-* **只有盲测集综合得分提升且负样本误报率未明显恶化，才允许合入**。
+1. **Round 2+ reviews incremental diff only**: Round 1 reviews `base_sha...head_sha`; starting in Round 2, pass **only** `previous_reviewed_sha...head_sha` (incremental changes) plus necessary context functions. Re-scanning full files every round is prohibited.
+2. **No duplicate reporting of prior issues**: Deduplicate using `fingerprint` (rule/file/issue signature); never re-raise findings already reported or marked `intentional/false_positive` by a human.
+3. **Batch similar defects (Class of Bug)**: When a recurring defect pattern is found, list all matching locations in the repo/diff at once instead of drip-feeding fixes round by round.
+4. **Hard Nit cap**: `REVIEW.md` caps **Nits** at **3 per PR**; **automated agent remediation (`REVIEW_FIX`) fixes only blocking `Important` items by default** and does not trigger extra commit rounds for Nits (preventing endless commit churn).
+5. **Hard round cap**: If review fails to converge within 3 rounds, stop immediately and transition to `AUTO_REMEDIATE_EXHAUSTED`, asking a human to reassess the approach instead of stacking patches.
 
 ---
 
-## 4. 自动熔断降级机制（Circuit Breaker）
+## 3. Historical Incident Eval Benchmark Suite (Measurable Reviewer Evolution)
 
-当质量护栏连续恶化时，系统遵循**“受保护 YAML 静态基线 ∩ DB 动态熔断表”单调收紧原则**（有效等级取更严者，自动化绝不直接提交修改受保护主干 YAML；人工解除熔断必须写入 `audit_events`）。
+**Without benchmark evaluation, modifying `REVIEW.md`, tuning the Voter, or switching review models based on gut feel alone is prohibited.**
 
-> **无状态模式边界**：零 SQLite 的 `public-cloud` / `github-pr` 模式没有 DB 动态熔断表，其熔断兜底边界为模型网关日预算上限与维护者人工收紧主干 `policies/*.yaml`。
+### 3.1 Dataset Structure and Cold-Start Note
+* **`evals/tuning/` (tuning set; 8 public redacted samples built in)**: May be used to analyze missed detections and tune `REVIEW.md` / prompts.
+* **`evals/holdout/` (fixed blind holdout set; 6 public redacted samples built in)**: **Prohibited** from targeted prompt fitting; used solely to verify that changes generalize (preventing overfitting).
+* **`evals/pending/` (pending review drafts)**: Draft cases exported automatically from rollbacks or incidents; before check-in, they must pass the **redaction and de-identification gate** (stripping credentials, internal addresses, customer identifiers, and unrelated private source) and receive a ground-truth answer from an engineer.
+* **Statistical confidence note**: The 14 built-in samples serve only as a **cold-start smoke baseline**; production teams should expand the suite to **≥ 30 positive and negative samples** before enabling L0 auto-merge based on Eval thresholds.
+* **Case composition (both types required)**:
+  1. **Positive samples (historical real incidents / reverted PRs)**: Reconstruct the repo state and diff at incident time, with a **one-sentence ground-truth answer** authored by an engineer familiar with the module (stating the real bug and its location); credit is awarded only when the core root cause is hit.
+  2. **Negative samples (control group)**: Clean PRs of comparable size that have run stably in production, used to quantify false-positive rate and "harmful suggestion rate" (whether suggestions would mislead humans or agents into breaking good code).
 
-| 触发条件 | 自动降级动作 | 恢复条件 |
+### 3.2 Stage-by-Stage Recall Breakdown (Reference Document 4)
+Never rely on a single end-to-end score; track recall and precision separately across three stages:
+1. **Raw Findings**: Initial discovery rate of the concurrent multi-lane scanners (bug + reliability);
+2. **Post-Voter**: Retention rate after independent verification voting (detects whether the Voter drops real bugs);
+3. **Final Review**: Hit rate of the final output (after severity mapping and the Nit cap).
+
+### 3.3 Change Admission Rules
+* Whenever `REVIEW.md`, voter prompts, new rules, or review models change, automatically re-run `evals/tuning/` + `evals/holdout/`;
+* **Merge only if the blind holdout composite score improves and the negative-sample false-positive rate does not noticeably regress.**
+
+---
+
+## 4. Automatic Circuit-Breaker Degradation (Circuit Breaker)
+
+When quality guardrails degrade continuously, the system follows a **monotonic tightening principle: "protected YAML static baseline ∩ DB dynamic circuit-breaker table"** (the stricter effective level wins; automation never commits directly to protected mainline YAML, and manual breaker resets must be recorded in `audit_events`).
+
+> **Stateless Mode Boundary**: The zero-SQLite `public-cloud` / `github-pr` mode has no DB dynamic circuit-breaker table; its fallback bounds are the model gateway daily budget cap and manual tightening of mainline `policies/*.yaml` by maintainers.
+
+| Trigger Condition | Automatic Degradation Action | Recovery Condition |
 | :--- | :--- | :--- |
-| L0 变更过去 14 天回滚率 `> 2%`，或连续出现 2 次 L0 引发的 Revert | 将 `gate_modes.l0_auto_merge` 自动从 `enforce` 降为 `observe`，推送 `CIRCUIT_BREAKER_TRIPPED` | 完成根因复盘 + Eval 回归通过 + 维护者显式重置 |
-| 某单一仓库 `TEST_TAMPERING_DETECTED` 7 天内 `≥ 3` 次 | 暂停该仓库无头 `reddragon:auto` 派发 | 人工检查任务质量与测试集健康度后恢复 |
-| AI 评审连续 2 周有效率 `< 60%` | 降低 AI 评审并发成本并通知维护者调优 `REVIEW.md` | 调优后经 Eval 验证恢复 |
-| 单日 LLM 网关总支出达到日预算 `100%` | 暂停新非紧急 `reddragon:auto` 任务，保留正在审批的 PR 流程 | 次日自动复位或管理员临时提额 |
-| 检测到非白名单模型或出网代理出现合规越界放行 | 立即熔断全部沙箱派发与无头评审，推送飞书 P0 急呼 | 安全负责人完成排查修复后人工恢复 |
+| L0 changes exceed `> 2%` rollback rate over the past 14 days, or suffer 2 consecutive L0-caused reverts | Automatically downgrade `gate_modes.l0_auto_merge` from `enforce` to `observe` and dispatch `CIRCUIT_BREAKER_TRIPPED` | Root-cause postmortem completed + Eval regression passes + explicit maintainer reset |
+| A single repo triggers `TEST_TAMPERING_DETECTED` `≥ 3` times within 7 days | Pause headless `reddragon:auto` dispatch for that repository | Resume after human review of task quality and test-suite health |
+| AI review signal-to-noise remains `< 60%` for 2 consecutive weeks | Reduce AI review concurrency spend and notify maintainers to tune `REVIEW.md` | Restore after tuning and Eval verification |
+| Daily LLM gateway spend reaches `100%` of the daily budget | Pause new non-urgent `reddragon:auto` tasks while preserving PRs already awaiting approval | Auto-reset the next day or temporary admin quota increase |
+| Non-allowlisted model or compliance-violating egress proxy allow detected | Immediately trip all sandbox dispatch and headless reviews; dispatch P0 urgent Feishu alert | Manual recovery after the security lead completes investigation and remediation |
 
 ---
 
-## 5. Prompt 与规则的生命周期治理（含中文适配）
+## 5. Prompt and Rule Lifecycle Governance (Including Chinese Support)
 
-规则、检查项与测试会只增不减，必须周期性瘦身：
+Rules, checklists, and tests tend to grow monotonically and must be pruned periodically:
 
-1. **中英文静态 Linter（`harness/prompt-audit/lint-agents.mjs`）**：
-   * 必须同时检测**英文与中文反模式**：
-     * 强压词：`IMPORTANT|NEVER DO THIS|ALWAYS MUST|STRICTLY FORBIDDEN` 及中文 `严禁|绝对禁止|必须严格|务必记住`；
-     * 手写目录树（`├──`、`└──`）与已被 Linter/CI 覆盖的格式要求；
-     * 过时思维链催促词（`think hard`、`step by step`、`仔细思考`、`一步步`）。
-   * **保守 Token 估算**：中文字符按约 `1 字符 ≈ 0.8~1 token`、英文按 `4 字符 ≈ 1 token` 分别估算求和，避免原方案统一 `length / 3` 严重低估中文长度。
-2. **规则瘦身提醒**：引用参考文档 2，把硬规则迁出到 Linter/CI/沙箱后，在 `AGENTS.md` 中**保留一句朴素陈述**说明存在该约束及原因（供规划器和评审器理解上下文）。
-3. **周期性语义审计 PR**：每月一次或在切换主力 Coding 模型时触发，结合现有 CI/Linter 配置与近期 PR 变更自动提“指令瘦身 PR”（命中受保护路径，归类 L2 人工审核合入）。
+1. **Bilingual static linter (`harness/prompt-audit/lint-agents.mjs`)**:
+   * Must detect **both English and Chinese anti-patterns**:
+     * Over-pressuring directives: `IMPORTANT|NEVER DO THIS|ALWAYS MUST|STRICTLY FORBIDDEN` and Chinese `严禁|绝对禁止|必须严格|务必记住`;
+     * Hand-written directory trees (`├──`, `└──`) and formatting rules already enforced by linters/CI;
+     * Outdated chain-of-thought nudges (`think hard`, `step by step`, `仔细思考`, `一步步`).
+   * **Conservative token estimation**: Estimate Chinese characters at `1 char ≈ 0.8~1 token` and English characters at `4 chars ≈ 1 token` separately before summing, avoiding the severe underestimation of Chinese length caused by a uniform `length / 3` heuristic.
+2. **Rule-pruning reminder**: Per Reference Document 2, after moving a hard rule into a linter, CI check, or sandbox constraint, **keep a single plain statement** in `AGENTS.md` noting that the constraint exists and why (so planners and reviewers retain context).
+3. **Periodic semantic audit PR**: Triggered monthly or when switching the primary coding model; inspects current CI/linter configs and recent PR changes to automatically propose an "instruction-slimming PR" (touches protected paths, so classified as L2 for human review and merge).
 
 ---
 
-## 6. 人类共享上下文机制（防止团队丧失代码库认知）
+## 6. Shared Human Context (Preventing Loss of Codebase Understanding)
 
-当大量代码由 Agent 编写和初审时，仍需解决代码评审的第二个职能——**知识传递**：
-1. **飞书开放频道协作**：重要需求与 Agent 任务状态统一在团队飞书开放群可见，鼓励非 Owner 提前质疑方向（“值不值得做”），尽早关闭不合理的 PR。
-2. **按需生成模块 Explainer**：不再要求成员通读琐碎小 Diff；当有人需要接手或改造某模块时，直接让 Agent 基于当前主干代码生成该切片的架构讲解或可视化 HTML 说明。
-3. **“谁发起、谁负责（You land it, you own it）”**：每个 Agent PR 必须记录人类发起者，并由其为验收意图、测试证据与回滚方案签字背书。
+When agents write and initially review most code, code review's second function—**knowledge transfer**—still must be preserved:
+1. **Open Feishu channel collaboration**: Major requirements and agent task states remain visible in the team's open Feishu channel, encouraging non-owners to question direction early ("is this worth building?") and close unjustified PRs promptly.
+2. **On-demand module explainers**: Stop requiring team members to read every trivial small diff; when someone needs to take over or refactor a module, have the agent generate an architecture walkthrough or visual HTML explainer for that slice from the current mainline code.
+3. **"You land it, you own it"**: Every agent PR must record its human initiator, who signs off on the acceptance intent, verification evidence, and rollback plan.

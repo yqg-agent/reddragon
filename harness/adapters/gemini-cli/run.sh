@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gemini CLI 适配器（复用 _common.sh 统一契约，需确保指向私有化/合规端点）
+# Gemini CLI adapter (reuses _common.sh; ensure endpoint points to a compliant/approved gateway).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../_common.sh

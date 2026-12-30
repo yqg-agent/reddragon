@@ -130,7 +130,7 @@ function makeBaseSec(): SecurityPolicyConfig {
   };
 }
 
-describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () => {
+describe("Config hierarchy, 3 presets, monotonic merge, and Policy Diff Guard", () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -141,7 +141,7 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("加载 3 套内置 Preset 并验证核心底线字段", () => {
+  it("loads all 3 built-in presets and validates core floor fields", () => {
     const pub = loadPreset("public-cloud");
     const solo = loadPreset("local-solo");
     const ent = loadPreset("airgapped-enterprise");
@@ -153,7 +153,7 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
     assert.equal(ent.hitl_provider, "feishu");
   });
 
-  it("单调合并算子禁止降低门禁强度、删保护路径或放宽阈值", () => {
+  it("monotonic merge forbids weakening gate modes, dropping protected paths, or relaxing thresholds", () => {
     const risk = mergeRiskPolicyMonotonic(makeBaseRisk(), [
       {
         protected_files: ["extra-locked/**"],
@@ -188,14 +188,14 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
     assert.equal(sec.policy.data_residency.enforce_no_cross_border, true);
   });
 
-  it("Policy Diff Guard 精确识别所有放宽项并输出中文告警 Markdown", () => {
+  it("Policy Diff Guard detects all relaxations and renders warning Markdown", () => {
     const baseRisk = makeBaseRisk();
     baseRisk.gate_modes.anti_tamper = "enforce";
     baseRisk.levels.L2.required_human_approvals = 2;
     const headRisk = structuredClone(baseRisk);
     headRisk.gate_modes.anti_tamper = "observe";
     headRisk.levels.L2.required_human_approvals = 1;
-    headRisk.path_rules.L2 = ["policies/**"]; // 删掉了 **/auth/**
+    headRisk.path_rules.L2 = ["policies/**"]; // removed **/auth/**
 
     const baseSec = makeBaseSec();
     baseSec.data_residency.enforce_no_cross_border = true;
@@ -212,13 +212,13 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
     assert.ok(items.some((i) => i.field === "model_policy.mode"));
 
     const md = formatPolicyWeakeningMarkdown(items);
-    assert.ok(md.includes("策略放宽警告"));
+    assert.ok(md.includes("Policy Diff Guard"));
   });
 
-  it("model_policy_mode 支持 endpoint_and_prefix 与 loopback_only 校验", () => {
+  it("model_policy_mode enforces endpoint_and_prefix and loopback_only rules", () => {
     const sec = makeBaseSec();
 
-    // 公有云允许白名单域名 + 异构前缀
+    // Public cloud allows allowlisted hosts with heterogeneous vendor prefixes.
     assert.equal(
       validateCompliantHeterogeneousPair({
         codingModelId: "deepseek-chat",
@@ -230,7 +230,7 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
       true
     );
 
-    // 公有云拦截未授权域名
+    // Public cloud blocks unapproved hosts.
     assert.equal(
       validateCompliantHeterogeneousPair({
         codingModelId: "deepseek-chat",
@@ -242,7 +242,7 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
       false
     );
 
-    // 公有云拦截同厂商家族伪异构
+    // Public cloud blocks same-vendor pseudo-heterogeneous pairs.
     assert.equal(
       validateCompliantHeterogeneousPair({
         codingModelId: "deepseek-chat",
@@ -254,7 +254,7 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
       false
     );
 
-    // 公有云缺失 URL 或使用明文 HTTP 必须 Fail-Closed 拒绝
+    // Public cloud fails closed on missing URL or plaintext HTTP.
     assert.equal(
       validateCompliantHeterogeneousPair({
         codingModelId: "deepseek-chat",
@@ -274,7 +274,7 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
       false
     );
 
-    // loopback_only 拦截公网域名与缺失 URL，放行 IPv4/IPv6 本机回环并给同家族告警
+    // loopback_only blocks public hosts and missing URLs, allows IPv4/IPv6 loopback, and warns on same family.
     const localSec = structuredClone(sec);
     localSec.model_policy!.mode = "loopback_only";
     assert.equal(
@@ -307,12 +307,12 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
     assert.ok(localOk.warning);
   });
 
-  it("mergeModelPolicyMode 3x3 偏序拒绝 loopback_only 切公网，且域名白名单大小写归一化取交集", () => {
+  it("mergeModelPolicyMode rejects leaving loopback_only and intersects host allowlists case-insensitively", () => {
     const baseSec = makeBaseSec();
     baseSec.model_policy!.mode = "endpoint_and_prefix";
     baseSec.model_policy!.allowed_endpoint_hosts = ["API.OPENAI.COM", "evil.example.com"];
 
-    // 底线 loopback_only 严禁被下层切换为 endpoint_and_prefix 或 strict_id
+    // loopback_only floor cannot be relaxed to endpoint_and_prefix or strict_id.
     const lockedLocal = mergeSecurityPolicyMonotonic(baseSec, [
       {
         model_policy_mode: "loopback_only",
@@ -322,7 +322,7 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
     assert.equal(lockedLocal.policy.model_policy?.mode, "loopback_only");
     assert.deepEqual(lockedLocal.policy.model_policy?.allowed_endpoint_hosts, ["api.openai.com"]);
 
-    // 交集为空时保留 []（Fail-Closed）
+    // Empty intersection stays [] (fail-closed).
     const emptyIntersect = mergeSecurityPolicyMonotonic(baseSec, [
       {
         allowed_endpoint_hosts: ["api.zhipu.example"],
@@ -330,7 +330,7 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
     ]);
     assert.deepEqual(emptyIntersect.policy.model_policy?.allowed_endpoint_hosts, []);
 
-    // Policy Diff Guard 检出切离 loopback_only、新增域名、扩大可信作者与 global_zdr 放宽
+    // Policy Diff Guard catches leaving loopback_only, new hosts, expanded trusted authors, and global_zdr relaxations.
     const baseRisk = makeBaseRisk();
     const headRisk = structuredClone(baseRisk);
     headRisk.trusted_authors.users.push("new-outsider");
@@ -360,7 +360,7 @@ describe("配置体系、3 套 Preset、单调合并与 Policy Diff Guard", () =
     assert.ok(fields.has("allowed_models.new-zdr"));
   });
 
-  it("loadEffectiveConfigBundle 从受保护主干加载并应用 Preset 底线", () => {
+  it("loadEffectiveConfigBundle loads from the protected base branch and applies preset floors", () => {
     const repo = join(tmpDir, "repo");
     mkdirSync(repo, { recursive: true });
     execFileSync("git", ["init", "-b", "main"], { cwd: repo });

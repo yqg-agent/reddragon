@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import YAML from "yaml";
+import { msg } from "../i18n.js";
 import {
   collectChangedFiles,
   loadTrustedPolicy,
@@ -33,11 +34,11 @@ export interface DispatchConfig {
   archiveRootDir: string;
   adapterName: string;
   task: TaskInput;
-  /** 可选注入，用于本地 dry-run 或集成测试 */
+  /** Optional injection for local dry-runs or integration tests. */
   runner?: AgentSandboxRunner;
   notifier?: HumanNotifier;
   llmClient?: LlmReviewClient;
-  /** 模型配置（必须全部位于私有化/境内合规白名单） */
+  /** Model configuration (must comply with the configured allowlist / residency policy). */
   models: {
     defaultCodingModelId: string;
     bugScannerModelId: string;
@@ -52,15 +53,15 @@ export interface DispatchConfig {
     ephemeralTaskToken?: string;
   };
   dockerNetwork?: string;
-  /** 仅本地干跑，不调用外部 LLM / 飞书 / Docker */
+  /** Local dry-run only: skips external LLM, Feishu, and Docker calls. */
   dryRun?: boolean;
-  /** 可选：向内部 LLM 网关查询真实模型与计费账本的钩子 */
+  /** Optional hook to fetch authoritative model and billing facts from the internal LLM gateway. */
   resolveAuthoritativeFacts?: DockerRunnerOptions["resolveAuthoritativeFacts"];
 }
 
 /**
- * 为指定任务创建隔离 Git 独立克隆（零主仓引用、移除 origin 远端）：
- * 避免 git worktree 的宿主机路径在容器内失效，同时彻底隔离主仓 .git 目录。
+ * Creates an isolated standalone Git clone for a task (no host repo reference, origin removed).
+ * Prevents git worktree host-path breakage inside containers and fully isolates the host .git directory.
  */
 export function prepareIsolatedSandboxClone(params: {
   sourceRepoDir: string;
@@ -83,14 +84,14 @@ export function prepareIsolatedSandboxClone(params: {
   try {
     safeGit(params.cloneDir, ["remote", "remove", "origin"]);
   } catch {
-    // 若源仓本就无 origin 则忽略
+    // Ignore when source repository has no origin remote.
   }
   safeGit(params.cloneDir, ["checkout", "-B", params.workBranch]);
   return safeGit(params.cloneDir, ["rev-parse", "HEAD"]).trim();
 }
 
 /**
- * 为指定任务创建隔离 Git Worktree（确保并行任务不污染主工作区）。
+ * Creates an isolated Git worktree for a task so parallel runs never pollute the primary working tree.
  */
 export function prepareTaskWorktree(params: {
   repoDir: string;
@@ -104,11 +105,11 @@ export function prepareTaskWorktree(params: {
 }
 
 /**
- * 端到端任务派发总入口（将所有核心模块串成完整闭环）：
- * 1. 从受保护主干加载 risk-policy.yaml 与 security-policy.yaml；
- * 2. 初始化 SQLite 持久化状态机（WAL 模式）；
- * 3. 接线 Docker 沙箱（或注入 runner）、合规私有化 LLM 双轨评审与飞书通知；
- * 4. 返回完整执行结果（始终关闭数据库连接）。
+ * End-to-end task dispatch entrypoint wiring all core modules together:
+ * 1. Loads risk-policy.yaml and security-policy.yaml from the protected base branch;
+ * 2. Initializes the persistent SQLite state machine (WAL mode);
+ * 3. Connects Docker sandbox (or injected runner), compliant dual review, and human notifier;
+ * 4. Returns execution outcome and always closes the DB connection.
  */
 export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
   const policy = loadTrustedPolicy(cfg.repoDir, cfg.trustedRef);
@@ -125,7 +126,7 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
         },
       };
 
-    // P1-1：启动沙箱前检查仓库级持久化熔断状态（只收紧、不放宽）
+    // P1-1: Check repo-level persisted circuit-breaker state before launching the sandbox (tighten-only).
     const breakerState = store.getCircuitBreakerState(cfg.task.repo.name);
     if (breakerState && !breakerState.allow_new_auto_dispatch) {
       store.appendAuditEvent(cfg.task.task_id, "DISPATCH_BLOCKED_BY_CIRCUIT_BREAKER", {
@@ -137,7 +138,10 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
         taskId: cfg.task.task_id,
         riskLevel: cfg.task.estimated_risk_level,
         trigger: "CIRCUIT_BREAKER_TRIPPED",
-        summary: `仓库 ${cfg.task.repo.name} 处于熔断拦截状态，已拒绝派发新任务 ${cfg.task.task_id}。`,
+        summary: msg(
+          `Repository ${cfg.task.repo.name} is circuit-broken; rejected dispatch of task ${cfg.task.task_id}.`,
+          `仓库 ${cfg.task.repo.name} 处于熔断拦截状态，已拒绝派发新任务 ${cfg.task.task_id}。`
+        ),
         details: breakerState.reasons,
       });
       return {
@@ -259,7 +263,7 @@ function buildDefaultRunner(cfg: DispatchConfig): AgentSandboxRunner {
       run: async () => ({
         exitCode: 0,
         untrustedResult: null,
-        stderr: "[dry-run] 跳过真实 Docker 容器执行",
+        stderr: "[dry-run] Skipped real Docker container execution",
       }),
     };
   }
@@ -300,22 +304,22 @@ function inferRepoName(sourceRepoDir: string): string {
     const match = url.match(/[:/]([^/]+\/[^/]+?)(?:\.git)?$/);
     if (match?.[1]) return match[1];
   } catch {
-    // 无远端时回退至目录名，避免硬编码特定仓库
+    // Fall back to directory name when origin remote is absent.
   }
   return basename(resolve(sourceRepoDir));
 }
 
-// 命令行直接执行入口（使用 pathToFileURL 兼容含空格路径）
+// Direct CLI invocation entrypoint (uses pathToFileURL for paths with spaces).
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const sourceRepoDir = parseArg("--repo-dir") ?? process.cwd();
   const taskId = parseArg("--task-id") ?? `RD-LOCAL-${Date.now()}`;
-  const objective = parseArg("--objective") ?? "本地 dry-run 验证任务";
+  const objective = parseArg("--objective") ?? msg("Local dry-run verification task", "本地 dry-run 验证任务");
   const baseBranch = parseArg("--base-branch") ?? "main";
   const dryRun = process.argv.includes("--dry-run");
   const alreadyIsolated = process.argv.includes("--isolated");
   const workBranch = `agent/${taskId.toLowerCase()}`;
 
-  // 默认自动创建独立克隆隔离工作区，防止 CLI 直接将主仓库 .git 挂载进容器
+  // Default to an isolated clone so the CLI never mounts the primary repo's .git into a container.
   const repoDir =
     dryRun || alreadyIsolated
       ? sourceRepoDir
@@ -363,7 +367,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     budgets: { max_wall_time_sec: 1800, max_turns: 40, max_cost_usd: 5.0 },
   };
 
-  // 优先读取受保护主干 .reddragon/config.yaml 与通用环境变量，消除源码中个人/私网硬编码
+  // Prefer protected-branch .reddragon/config.yaml and generic env vars; avoid personal/private-network hardcoding.
   const codingModel =
     process.env.REDDRAGON_CODING_MODEL ?? repoConfig?.models?.coding ?? "";
   const bugModel =
@@ -380,7 +384,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       apiKeyEnv: route.api_key_env,
     };
   }
-  // 支持通过通用环境变量注入模型路由 JSON（仅含端点地址与密钥环境变量名，不含明文密钥）
+  // Allow injecting model routes via JSON env var (endpoints and key env var names only, never raw secrets).
   if (process.env.REDDRAGON_MODEL_ROUTES_JSON) {
     const envRoutes = JSON.parse(process.env.REDDRAGON_MODEL_ROUTES_JSON) as Record<
       string,
@@ -422,7 +426,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.log(JSON.stringify(outcome, null, 2));
     })
     .catch((err) => {
-      console.error("[dispatch] 执行失败:", err instanceof Error ? err.message : err);
+      console.error("[dispatch] Execution failed:", err instanceof Error ? err.message : err);
       process.exit(1);
     });
 }

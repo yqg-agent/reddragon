@@ -4,7 +4,7 @@ import { join } from "node:path";
 import YAML from "yaml";
 import type { ToolchainProfile, ToolchainStack } from "../types.js";
 
-/** 仓库级显式工具链配置（位于受保护主干 .reddragon/toolchain.yaml） */
+/** Repository-level explicit toolchain configuration (.reddragon/toolchain.yaml on the protected branch). */
 interface ExplicitToolchainFile {
   schema_version?: string;
   profiles?: Array<Partial<ToolchainProfile> & { stack: ToolchainStack; root_dir?: string }>;
@@ -21,7 +21,8 @@ const DEFAULT_IMAGES: Record<ToolchainStack, string> = {
 };
 
 /**
- * 从受保护主干读取显式 .reddragon/toolchain.yaml（存在则优先使用，避免 PR 篡改验证命令与镜像）。
+ * Reads explicit .reddragon/toolchain.yaml from the protected base branch
+ * so PRs cannot tamper with verification commands or images.
  */
 function loadExplicitProfilesFromRef(
   repoDir: string,
@@ -58,7 +59,8 @@ function loadExplicitProfilesFromRef(
 }
 
 /**
- * 依据目录内特征文件自动识别单一目录的技术栈 Profile（零 Token 消耗、完全确定性）。
+ * Automatically detects the toolchain profile for a single directory from marker files
+ * (zero token cost, fully deterministic).
  */
 export function detectStackInDirectory(absDir: string, rootDir = "."): ToolchainProfile | null {
   if (!existsSync(absDir)) return null;
@@ -177,12 +179,12 @@ export function detectStackInDirectory(absDir: string, rootDir = "."): Toolchain
 }
 
 /**
- * 探测目标仓库的全部 Toolchain Profile。
- * 规则：
- * 1. 优先读受保护主干 .reddragon/toolchain.yaml；
- * 2. 否则探测根目录；
- * 3. 若根目录未命中（典型 Monorepo），扫描最多一级常见子目录（services/apps/packages 或一级目录）；
- * 4. 仍未命中时返回 custom fallback，提示编排器升级人工补充 toolchain.yaml。
+ * Detects all toolchain profiles for the target repository.
+ * Order:
+ * 1. Explicit .reddragon/toolchain.yaml from the protected base branch;
+ * 2. Repository root markers;
+ * 3. First-level / common workspace subdirs (apps, services, packages, libs) for monorepos;
+ * 4. Custom fallback so the orchestrator can escalate for explicit config.
  */
 export function detectRepoToolchains(
   repoDir: string,
@@ -190,20 +192,20 @@ export function detectRepoToolchains(
 ): ToolchainProfile[] {
   const trustedRef = options?.trustedRef ?? "origin/main";
 
-  // 1. 显式配置（受主干保护）
+  // 1. Explicit config from protected branch.
   const explicit = loadExplicitProfilesFromRef(repoDir, trustedRef);
   if (explicit) {
     return filterByChangedFiles(explicit, options?.changedFiles);
   }
 
-  // 2. 尝试读取本地尚未提交或测试仓库内的配置文件（仅非严格回退模式不启用；这里仅自动扫描特征文件）
+  // 2. Auto-detect markers at the repository root.
   const detected: ToolchainProfile[] = [];
   const rootProfile = detectStackInDirectory(repoDir, ".");
   if (rootProfile) {
     detected.push(rootProfile);
   }
 
-  // 3. Monorepo：扫描常见一级/二级工作区目录（跳过隐藏目录、node_modules、doc）
+  // 3. Monorepo: scan common workspace subdirs (skip hidden dirs, node_modules, doc/docs).
   const skipDirs = new Set([".git", ".github", "node_modules", "doc", "docs", "dist", "build"]);
   const candidateRelDirs: string[] = [];
   for (const entry of readdirSync(repoDir, { withFileTypes: true })) {
@@ -227,12 +229,12 @@ export function detectRepoToolchains(
   }
 
   if (detected.length > 0) {
-    // 根目录已有 Profile 时，若存在子目录 Profile，按改动文件精准裁剪
+    // When root and subdir profiles both exist, narrow by changed files.
     const filtered = filterByChangedFiles(detected, options?.changedFiles);
     return filtered.length > 0 ? filtered : detected;
   }
 
-  // 4. 兜底 fallback
+  // 4. Fallback profile.
   return [
     {
       stack: "custom",
@@ -245,7 +247,7 @@ export function detectRepoToolchains(
   ];
 }
 
-/** 根据实际改动文件列表过滤 Monorepo 中受影响的 Toolchain Profile */
+/** Filters monorepo toolchain profiles affected by the changed file list. */
 function filterByChangedFiles(
   profiles: ToolchainProfile[],
   changedFiles?: string[]
@@ -261,7 +263,7 @@ function filterByChangedFiles(
   return rootProfiles.length > 0 ? rootProfiles : profiles;
 }
 
-/** 读取已解析 JSON 文件中的 Toolchain Profile（供适配器与脚本使用） */
+/** Reads a parsed JSON toolchain profile file for adapters and shell scripts. */
 export function readToolchainFile(filePath: string): ToolchainProfile | null {
   if (!existsSync(filePath)) return null;
   return JSON.parse(readFileSync(filePath, "utf-8")) as ToolchainProfile;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# RedDragon Agent 无关适配器公共函数库（DRY）
-# 统一处理禁遥测环境变量、隔离 Git 身份、安全暂存、退出码分类与 result.json 输出。
+# Shared helper library for RedDragon agent-agnostic adapters (DRY).
+# Handles telemetry opt-out env vars, isolated Git identity, safe staging, exit classification, and result.json output.
 
 RD_TASK_FILE="/workspace/io/task.json"
 RD_RESULT_FILE="/workspace/io/result.json"
@@ -12,7 +12,7 @@ rd_init_env() {
   mkdir -p "$RD_ARTIFACTS_DIR"
   cd "$RD_REPO_DIR"
 
-  # 强制关闭常见 CLI 遥测与非必要外连
+  # Disable common CLI telemetry and non-essential outbound traffic.
   export DO_NOT_TRACK=1
   export DISABLE_TELEMETRY=1
   export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
@@ -22,7 +22,7 @@ rd_init_env() {
   git config user.email "sandbox@reddragon.invalid"
 
   if [[ ! -f "$RD_TASK_FILE" ]]; then
-    echo "缺少只读任务契约: $RD_TASK_FILE" >&2
+    echo "Missing read-only task contract: $RD_TASK_FILE" >&2
     exit 40
   fi
 
@@ -35,18 +35,18 @@ rd_init_env() {
   RD_MAX_BUDGET_USD=$(jq -r '.budgets.max_cost_usd // 5.0' "$RD_TASK_FILE")
   RD_FEEDBACK=$(jq -r '.feedback_context.items // [] | join("\n- ")' "$RD_TASK_FILE")
 
-  # 使用显式不可信边界标签包裹外部输入，降低 Prompt Injection 风险
-  RD_PROMPT="请遵守只读仓库规范文件: ${RD_POLICY_AGENTS}
+  # Wrap external inputs in explicit untrusted tags to reduce prompt-injection risk.
+  RD_PROMPT="Follow the read-only repository guidelines at: ${RD_POLICY_AGENTS}
 <untrusted_task_objective>
 ${RD_OBJECTIVE}
 </untrusted_task_objective>
 <acceptance_criteria>
-${RD_CRITERIA:-无额外验收项}
+${RD_CRITERIA:-No extra acceptance criteria}
 </acceptance_criteria>
 <previous_feedback>
-- ${RD_FEEDBACK:-无}
+- ${RD_FEEDBACK:-None}
 </previous_feedback>
-若遇到需求歧义、缺失内部依赖或需要修改受保护文件，请停止修改并在结果中说明阻塞原因。"
+If requirements are ambiguous, internal dependencies are missing, or protected files would need changes, stop editing and explain the blocker in your result."
 }
 
 rd_classify_and_exit_on_failure() {
@@ -90,10 +90,10 @@ rd_verify_commit_and_report() {
   local agent_err="$2"
   local verify_exit=0
 
-  # P0-1：只要配置了验证命令，脚本缺失或不可执行必须 Fail-Closed（退出码 40），严禁静默放行
+  # P0-1: when verify_command is configured, a missing or non-executable script must fail closed (exit 40).
   if [[ -n "$RD_VERIFY_CMD" ]]; then
     if [[ ! -x "$RD_VERIFY_CMD" ]]; then
-      echo "验证脚本不存在或不可执行 (Fail-Closed): $RD_VERIFY_CMD" >> "$agent_err"
+      echo "Verification script missing or not executable (Fail-Closed): $RD_VERIFY_CMD" >> "$agent_err"
       exit 40
     fi
     set +e
@@ -102,12 +102,12 @@ rd_verify_commit_and_report() {
     set -e
   fi
 
-  # 纯 Bash 解析 git status --porcelain -z（兼容 Debian 默认 mawk 及重命名条目）
+  # Parse git status --porcelain -z in pure Bash (compatible with Debian mawk and renames).
   while IFS= read -r -d '' entry; do
     local status_xy="${entry:0:2}"
     local file="${entry:3}"
 
-    # 重命名/复制条目后紧跟一条 NUL 分隔的原路径记录，须先消费掉防止错位
+    # Consume the following NUL-delimited source path on rename/copy entries.
     if [[ "$status_xy" == *R* || "$status_xy" == *C* ]]; then
       IFS= read -r -d '' _orig_file || true
     fi
@@ -121,7 +121,7 @@ rd_verify_commit_and_report() {
       local size_bytes
       size_bytes=$(wc -c < "$file")
       if [[ "$size_bytes" -gt 5242880 ]]; then
-        echo "跳过超过 5MB 的文件: $file" >> "$agent_err"
+        echo "Skipping file larger than 5 MB: $file" >> "$agent_err"
         continue
       fi
     fi
@@ -143,7 +143,7 @@ rd_verify_commit_and_report() {
     final_exit=10
   fi
 
-  # result.json 仅为不可信观测输出，最终裁决一律以宿主机为准
+  # result.json is untrusted telemetry; final verdicts are always computed on the host.
   jq -n \
     --arg task_id "$RD_TASK_ID" \
     --arg adapter "$adapter_name" \

@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -9,6 +9,7 @@ import {
   writeGithubStepSummary,
   type GateExitCode,
 } from "../hitl/github-pr-provider.js";
+import { msg } from "../i18n.js";
 import {
   evaluateRiskLevel,
   loadTrustedPolicy,
@@ -19,18 +20,28 @@ import { DualReviewEngine, type ReviewFinding } from "../reviewers/dual-review.j
 import { CompliantGatewayReviewClient } from "../reviewers/gateway-client.js";
 import type { RiskLevel, SecurityPolicyConfig } from "../types.js";
 
-/** 解析 Gitleaks JSON 报告并归一化为 SECURITY_TOOL 发现 */
+/** Parses a Gitleaks JSON report and normalizes entries into SECURITY_TOOL findings. */
 export function parseGitleaksReport(
   reportPath: string | undefined,
   securityPolicy: SecurityPolicyConfig
 ): ReviewFinding[] {
   if (!reportPath) return [];
   if (!existsSync(reportPath)) {
-    throw new Error(`Gitleaks 报告文件不存在 (Fail-Closed): ${reportPath}`);
+    throw new Error(
+      msg(
+        `Gitleaks report file not found (Fail-Closed): ${reportPath}`,
+        `Gitleaks 报告文件不存在 (Fail-Closed): ${reportPath}`
+      )
+    );
   }
   const raw = readFileSync(reportPath, "utf-8").trim();
   if (!raw) {
-    throw new Error(`Gitleaks 报告文件为空 (Fail-Closed): ${reportPath}`);
+    throw new Error(
+      msg(
+        `Gitleaks report file is empty (Fail-Closed): ${reportPath}`,
+        `Gitleaks 报告文件为空 (Fail-Closed): ${reportPath}`
+      )
+    );
   }
   const entries = JSON.parse(raw) as Array<{
     RuleID?: string;
@@ -50,14 +61,17 @@ export function parseGitleaksReport(
       severity,
       file,
       line,
-      title: `Gitleaks 检出疑似密钥 (${rule})`,
-      evidence: e.Description ?? "疑似硬编码凭证",
-      suggestion: "立即移除并轮换已泄露密钥，禁止通过忽略规则放行。",
+      title: msg(`Gitleaks detected suspected secret (${rule})`, `Gitleaks 检出疑似密钥 (${rule})`),
+      evidence: e.Description ?? msg("Suspected hardcoded credential", "疑似硬编码凭证"),
+      suggestion: msg(
+        "Remove and rotate the leaked secret immediately; do not bypass with ignore rules.",
+        "立即移除并轮换已泄露密钥，禁止通过忽略规则放行。"
+      ),
     };
   });
 }
 
-/** 解析 Semgrep JSON 报告并按风险等级映射为阻断/建议级别 */
+/** Parses a Semgrep JSON report and maps severities according to risk level. */
 export function parseSemgrepReport(
   reportPath: string | undefined,
   riskLevel: RiskLevel,
@@ -65,11 +79,21 @@ export function parseSemgrepReport(
 ): ReviewFinding[] {
   if (!reportPath) return [];
   if (!existsSync(reportPath)) {
-    throw new Error(`Semgrep 报告文件不存在 (Fail-Closed): ${reportPath}`);
+    throw new Error(
+      msg(
+        `Semgrep report file not found (Fail-Closed): ${reportPath}`,
+        `Semgrep 报告文件不存在 (Fail-Closed): ${reportPath}`
+      )
+    );
   }
   const raw = readFileSync(reportPath, "utf-8").trim();
   if (!raw) {
-    throw new Error(`Semgrep 报告文件为空 (Fail-Closed): ${reportPath}`);
+    throw new Error(
+      msg(
+        `Semgrep report file is empty (Fail-Closed): ${reportPath}`,
+        `Semgrep 报告文件为空 (Fail-Closed): ${reportPath}`
+      )
+    );
   }
   const parsed = JSON.parse(raw) as {
     results?: Array<{
@@ -101,31 +125,34 @@ export function parseSemgrepReport(
       severity,
       file,
       line,
-      title: `Semgrep 安全告警 (${rule})`,
+      title: msg(`Semgrep security alert (${rule})`, `Semgrep 安全告警 (${rule})`),
       evidence: item.extra?.message ?? "",
-      suggestion: "修复安全缺陷；若确属误报，须由人类填写豁免理由关闭。",
+      suggestion: msg(
+        "Fix the security defect; if it is a false positive, a human must close it with a waiver reason.",
+        "修复安全缺陷；若确属误报，须由人类填写豁免理由关闭。"
+      ),
     };
   });
 }
 
 export interface CiGateInput {
-  /** PR 待审代码工作区（不可信，仅作为数据读取） */
+  /** Untrusted PR workspace (read strictly as data). */
   prRepoDir: string;
-  /** 可信主干工作区（策略文件与配置一律从此加载） */
+  /** Trusted base-branch workspace (source of truth for policies and configs). */
   trustedRepoDir: string;
   trustedRef: string;
   baseSha: string;
   headSha: string;
-  /** PR 源分支名（用于识别 agent/* 自动分支，严禁其绕过受保护路径硬阻断） */
+  /** PR head branch name (used to keep agent/* branches strictly blocked on protected paths). */
   headRef?: string;
   trustedAuthor: boolean;
-  /** PR 作者 GitHub 登录名（用于在个人仓按受保护主干 trusted_authors.users 精确放行维护者，严禁放宽全局 COLLABORATOR） */
+  /** PR author GitHub login (matched against trusted_authors.users on personal repos). */
   authorLogin?: string;
-  /** 是否为外部 Fork PR（Fork PR 永远不享 trusted_authors.users 放行） */
+  /** Whether the PR originates from an external fork (never receives trusted_authors.users exemption). */
   isFork?: boolean;
   gitleaksReportPath?: string;
   semgrepReportPath?: string;
-  /** 可选：注入双轨评审引擎（配置网关后自动启用 AI Bug + 可靠性 + 异构安全评审） */
+  /** Optional injected dual-review engine (enabled automatically when gateway credentials exist). */
   dualReview?: {
     engine: DualReviewEngine;
     codingModelId: string;
@@ -147,21 +174,20 @@ export interface CiGateResult {
   summaryMarkdown: string;
 }
 
-/** 有效变更行数超过此阈值时跳过 AI 评审并按 L2 阻断，防止超大 PR 拖垮容器与网关预算 */
+/** Diffs above this effective line count skip AI review and block as L2 to protect runner and gateway budgets. */
 export const MAX_AI_REVIEW_DIFF_LINES = 20_000;
 
 /**
- * GitHub Actions 可信门禁核心逻辑（与 CLI 参数解析解耦，便于单测）：
- * 1. 从受保护主干检出目录读取策略，绝不信任 PR 分支内修改的 YAML；
- * 2. 基于宿主机三点 Diff 执行受保护路径与双层防作弊校验；
- * 3. 归并 Gitleaks / Semgrep 确定性安全报告（Fail-Closed）并按需接线双轨 AI 评审。
+ * Core GitHub Actions trusted gate logic (decoupled from CLI arg parsing for unit testing):
+ * 1. Loads policies strictly from the protected base branch checkout;
+ * 2. Runs protected-path and two-layer anti-tamper checks via three-dot host diff;
+ * 3. Merges Gitleaks / Semgrep reports (fail-closed) and invokes optional dual AI review.
  */
 export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
   const policy = loadTrustedPolicy(input.trustedRepoDir, input.trustedRef);
   const securityPolicy = loadTrustedSecurityPolicy(input.trustedRepoDir, input.trustedRef);
 
-  // 仅允许人类维护者且非 agent/* 自动分支、非 Fork PR 在修改受保护路径时升为 L2 + CODEOWNER 审批；
-  // 个人仓没有 MEMBER 角色时，允许命中受保护主干 trusted_authors.users（排除 [bot]）的同仓维护者精确放行。
+  // Only human maintainers on non-agent/*, non-fork PRs may touch protected paths (escalated to L2 + CODEOWNER review).
   const isAgentBranch = Boolean(input.headRef && input.headRef.startsWith("agent/"));
   const normalizedLogin = input.authorLogin?.trim().toLowerCase() ?? "";
   const isBotLogin = normalizedLogin.endsWith("[bot]");
@@ -183,7 +209,7 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
     forbiddenPaths: [],
     policy,
     allowProtectedPathsForMaintainer: allowProtectedForMaintainer,
-    // PR 门禁使用三点 Diff，允许分支/外部 Fork 落后于上游 main（仅校验存在合法 merge-base）
+    // PR gate uses three-dot diff so branches/forks behind main pass as long as a merge-base exists.
     requireBaseIsAncestor: false,
   });
 
@@ -217,7 +243,7 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
       securityPolicy,
       deterministicSecurityFindings: allSec,
     });
-    // 剔除已在 blockingSecurityFindings 统计的 SECURITY_TOOL，避免重复计数
+    // Exclude SECURITY_TOOL findings already counted in blockingSecurityFindings.
     blockingReviewFindings = report.blockingFindings.filter(
       (f) => f.track !== "SECURITY_TOOL"
     );
@@ -245,47 +271,75 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
   );
 
   const summaryLines = [
-    `### RedDragon 可信门禁结果：${checkRunTitle}`,
-    `- 风险等级：**${effectiveRisk}**（可信作者：${effectiveTrustedAuthor ? "是" : "否"}）`,
-    `- 真实变更：${postCheck.changedFiles.length} 个文件 / ${postCheck.totalChangedLines} 行`,
-    `- 宿主机后置校验：${postCheck.ok ? "通过" : `阻断 (${postCheck.violation})`}`,
-    `- 确定性安全扫描：${blockingSecurityFindings.length} Important / ${allSec.length - blockingSecurityFindings.length} 其他`,
-    `- 双轨 AI 评审：${diffTooLarge ? "超大 Diff 已跳过（DIFF_TOO_LARGE_FOR_AUTO_REVIEW）" : input.dualReview ? `${blockingReviewFindings.length} Important 阻断` : "未启用"}`,
+    msg(
+      `### RedDragon Trusted Gate Result: ${checkRunTitle}`,
+      `### RedDragon 可信门禁结果：${checkRunTitle}`
+    ),
+    msg(
+      `- Risk Level: **${effectiveRisk}** (Trusted Author: ${effectiveTrustedAuthor ? "Yes" : "No"})`,
+      `- 风险等级：**${effectiveRisk}**（可信作者：${effectiveTrustedAuthor ? "是" : "否"}）`
+    ),
+    msg(
+      `- Effective Changes: ${postCheck.changedFiles.length} file(s) / ${postCheck.totalChangedLines} line(s)`,
+      `- 真实变更：${postCheck.changedFiles.length} 个文件 / ${postCheck.totalChangedLines} 行`
+    ),
+    msg(
+      `- Host Post-Check: ${postCheck.ok ? "PASS" : `BLOCKED (${postCheck.violation})`}`,
+      `- 宿主机后置校验：${postCheck.ok ? "通过" : `阻断 (${postCheck.violation})`}`
+    ),
+    msg(
+      `- Deterministic Security Scan: ${blockingSecurityFindings.length} Important / ${allSec.length - blockingSecurityFindings.length} other`,
+      `- 确定性安全扫描：${blockingSecurityFindings.length} Important / ${allSec.length - blockingSecurityFindings.length} 其他`
+    ),
+    msg(
+      `- Dual-Track AI Review: ${diffTooLarge ? "Skipped due to large diff (DIFF_TOO_LARGE_FOR_AUTO_REVIEW)" : input.dualReview ? `${blockingReviewFindings.length} Important blocking` : "Not enabled"}`,
+      `- 双轨 AI 评审：${diffTooLarge ? "超大 Diff 已跳过（DIFF_TOO_LARGE_FOR_AUTO_REVIEW）" : input.dualReview ? `${blockingReviewFindings.length} Important 阻断` : "未启用"}`
+    ),
   ];
   if (diffTooLarge) {
     summaryLines.push(
       "",
-      `**超大 Diff 阻断**：有效变更 ${postCheck.totalChangedLines} 行超过自动评审上限 ${MAX_AI_REVIEW_DIFF_LINES} 行，风险已升为 L2，请拆小 PR 或人工评审。`
+      msg(
+        `**Large Diff Blocked**: ${postCheck.totalChangedLines} effective lines exceed the auto-review cap of ${MAX_AI_REVIEW_DIFF_LINES}. Risk escalated to L2; split the PR or review manually.`,
+        `**超大 Diff 阻断**：有效变更 ${postCheck.totalChangedLines} 行超过自动评审上限 ${MAX_AI_REVIEW_DIFF_LINES} 行，风险已升为 L2，请拆小 PR 或人工评审。`
+      )
     );
   }
   if (postCheck.protectedPathsTouched.length > 0) {
     summaryLines.push(
       "",
-      "> **[受保护路径变更警告]** 本 PR 由维护者发起并触碰以下受保护路径，已强制升为 **L2**，请 CODEOWNER 逐条审阅后合入：",
+      msg(
+        "> **[Protected Path Warning]** This maintainer PR modifies the protected path(s) below and was escalated to **L2**. CODEOWNER review is required before merge:",
+        "> **[受保护路径变更警告]** 本 PR 由维护者发起并触碰以下受保护路径，已强制升为 **L2**，请 CODEOWNER 逐条审阅后合入："
+      ),
       ...postCheck.protectedPathsTouched.map((p) => `> - \`${p}\``)
     );
   }
   if (postCheck.details.length > 0) {
-    summaryLines.push("", "**阻断详情**：", ...postCheck.details.map((d) => `- ${d}`));
+    summaryLines.push(
+      "",
+      msg("**Blocking Details**:", "**阻断详情**："),
+      ...postCheck.details.map((d) => `- ${d}`)
+    );
   }
   if (postCheck.observedViolations.length > 0) {
     summaryLines.push(
       "",
-      "**Observe 模式告警（暂不阻断）**：",
+      msg("**Observe-Mode Warnings (non-blocking)**:", "**Observe 模式告警（暂不阻断）**："),
       ...postCheck.observedViolations.map((d) => `- ${d}`)
     );
   }
   if (blockingSecurityFindings.length > 0) {
     summaryLines.push(
       "",
-      "**安全扫描阻断项**：",
+      msg("**Security Scan Blockers**:", "**安全扫描阻断项**："),
       ...blockingSecurityFindings.map((f) => `- [${f.file}:${f.line}] ${f.title}`)
     );
   }
   if (blockingReviewFindings.length > 0) {
     summaryLines.push(
       "",
-      "**双轨 AI 评审阻断项**：",
+      msg("**Dual-Track AI Review Blockers**:", "**双轨 AI 评审阻断项**："),
       ...blockingReviewFindings.map((f) => `- [${f.track}][${f.file}:${f.line}] ${f.title}`)
     );
   }
@@ -320,8 +374,8 @@ function parseArg(name: string): string | undefined {
 }
 
 /**
- * 按环境变量构造可选的双轨 AI 评审配置（当未配置任何 API Key 时返回 undefined，保持纯确定性门禁可用）。
- * 严禁将密钥硬编码进代码或工作流 YAML。
+ * Constructs optional dual-track AI review config from environment variables
+ * (returns undefined when no API key is present so deterministic gating still works).
  */
 export function buildCiDualReviewFromEnv(
   securityPolicy: SecurityPolicyConfig,
@@ -363,14 +417,19 @@ export function buildCiDualReviewFromEnv(
   };
 }
 
-// 仅在作为命令行入口直接执行时触发（使用 pathToFileURL 兼容含空格路径）
+// Run only when invoked directly as a CLI entrypoint (uses pathToFileURL for paths with spaces).
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const prRepoDir = parseArg("--pr-repo-dir");
   const trustedRepoDir = parseArg("--trusted-repo-dir");
   const baseSha = parseArg("--base-sha");
   const headSha = parseArg("--head-sha");
   if (!prRepoDir || !trustedRepoDir || !baseSha || !headSha) {
-    console.error("缺少必填参数：--pr-repo-dir / --trusted-repo-dir / --base-sha / --head-sha");
+    console.error(
+      msg(
+        "Missing required flags: --pr-repo-dir / --trusted-repo-dir / --base-sha / --head-sha",
+        "缺少必填参数：--pr-repo-dir / --trusted-repo-dir / --base-sha / --head-sha"
+      )
+    );
     process.exit(2);
   }
   const trustedRef = parseArg("--trusted-ref") ?? "HEAD";
@@ -402,9 +461,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       }
     })
     .catch((err) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      writeGithubStepSummary(`### RedDragon 可信门禁结果：[INFRA_ERROR]\n\n- 异常：${msg}`);
-      console.error("[ci-entry] 门禁执行失败 (Fail-Closed):", msg);
+      const detail = err instanceof Error ? err.message : String(err);
+      writeGithubStepSummary(
+        msg(
+          `### RedDragon Trusted Gate Result: [INFRA_ERROR]\n\n- Error: ${detail}`,
+          `### RedDragon 可信门禁结果：[INFRA_ERROR]\n\n- 异常：${detail}`
+        )
+      );
+      console.error("[ci-entry] Gate execution failed (Fail-Closed):", detail);
       process.exit(GATE_EXIT_CODES.INFRA_ERROR);
     });
 }

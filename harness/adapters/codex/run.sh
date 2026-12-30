@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Codex CLI 适配器（复用 _common.sh 统一契约）
+# Codex CLI adapter (reuses the shared contract in _common.sh).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../_common.sh

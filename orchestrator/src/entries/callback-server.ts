@@ -1,18 +1,19 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { FeishuCallbackHandler } from "../hitl/feishu-callback.js";
+import { msg } from "../i18n.js";
 
 export interface CallbackServerOptions {
   handler: FeishuCallbackHandler;
-  /** 允许的最大请求体字节数（默认 1MB，防止超大请求导致内存耗尽） */
+  /** Maximum request body size in bytes (default 1 MB to prevent memory exhaustion). */
   maxBodyBytes?: number;
-  /** 服务端超时设置，避免慢连接占用资源 */
+  /** Server request timeout to avoid holding resources on slow connections. */
   requestTimeoutMs?: number;
 }
 
 /**
- * 基于 Node.js 原生 node:http 的飞书回调服务：
- * - GET /healthz：轻量探活
- * - POST /feishu/callback：挂载 FeishuCallbackHandler（含验签、防重放、SHA 强绑定）
+ * Feishu webhook callback HTTP server built on Node.js node:http:
+ * - GET /healthz: lightweight liveness probe
+ * - POST /feishu/callback: mounts FeishuCallbackHandler (signature, replay, and SHA binding)
  */
 export function createFeishuCallbackServer(opts: CallbackServerOptions): Server {
   const maxBodyBytes = opts.maxBodyBytes ?? 1024 * 1024;
@@ -36,15 +37,15 @@ export function createFeishuCallbackServer(opts: CallbackServerOptions): Server 
         return;
       }
 
-      sendJson(res, 404, { error: "未找到路由" });
+      sendJson(res, 404, { error: msg("Route not found", "未找到路由") });
     } catch (err) {
       if (err instanceof PayloadTooLargeError) {
         sendJson(res, 413, { error: err.message });
         return;
       }
-      const message = err instanceof Error ? err.message : "服务内部错误";
-      console.error("[feishu-callback-server] 处理请求失败:", message);
-      sendJson(res, 500, { error: "回调处理失败" });
+      const message = err instanceof Error ? err.message : msg("Internal server error", "服务内部错误");
+      console.error("[feishu-callback-server] Request handling failed:", message);
+      sendJson(res, 500, { error: msg("Callback handling failed", "回调处理失败") });
     }
   });
 
@@ -56,7 +57,7 @@ export function createFeishuCallbackServer(opts: CallbackServerOptions): Server 
 
 class PayloadTooLargeError extends Error {
   constructor(limit: number) {
-    super(`请求体超过上限 (${limit} bytes)`);
+    super(msg(`Request body exceeds limit (${limit} bytes)`, `请求体超过上限 (${limit} bytes)`));
   }
 }
 
@@ -70,7 +71,7 @@ function readBodyWithLimit(req: IncomingMessage, maxBytes: number): Promise<stri
       if (exceeded) return;
       total += chunk.length;
       if (total > maxBytes) {
-        // 丢弃超限分片并等待响应写回，避免直接 destroy 导致客户端收不到 413 响应
+        // Drop excess chunks and wait for the response write instead of destroying the socket before 413 is sent.
         exceeded = true;
         chunks.length = 0;
         reject(new PayloadTooLargeError(maxBytes));

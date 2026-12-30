@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { minimatch } from "minimatch";
 import YAML from "yaml";
+import { msg } from "../i18n.js";
 import type {
   ChangedFileEntry,
   NormalizedTestSummary,
@@ -11,10 +12,10 @@ import type {
 } from "../types.js";
 
 /**
- * 宿主机安全 Git 执行器：
- * 1. 隔离系统/全局 Git 配置，禁用 hooksPath、fsmonitor、symlinks 与 external diff，防止恶意仓库诱导命令执行；
- * 2. 精确声明 safe.directory 绝对路径（严禁使用 *），兼容容器 UID 与宿主机不一致场景；
- * 3. 强制 core.quotepath=false，避免中文路径被转义成八进制串而绕过 minimatch 风险与受保护路径判定。
+ * Host-side safe Git runner:
+ * 1. Isolates system/global Git configs and disables hooksPath, fsmonitor, symlinks, and external diff to block repo-induced command execution;
+ * 2. Declares an exact safe.directory absolute path (never "*") for container/host UID mismatches;
+ * 3. Forces core.quotepath=false so non-ASCII paths are not octal-escaped past minimatch risk and protected-path checks.
  */
 export function safeGit(repoDir: string, args: string[], timeoutMs = 30_000): string {
   const absRepoDir = resolve(repoDir);
@@ -53,7 +54,7 @@ export function safeGit(repoDir: string, args: string[], timeoutMs = 30_000): st
   );
 }
 
-/** 强制从受保护主干（origin/main）加载风险门禁策略 */
+/** Loads risk policy exclusively from the protected base branch (origin/main). */
 export function loadTrustedPolicy(
   repoDir: string,
   trustedRef = "origin/main",
@@ -63,7 +64,7 @@ export function loadTrustedPolicy(
   return YAML.parse(raw) as RiskPolicyConfig;
 }
 
-/** 强制从受保护主干（origin/main）加载安全与合规策略 */
+/** Loads security and compliance policy exclusively from the protected base branch (origin/main). */
 export function loadTrustedSecurityPolicy(
   repoDir: string,
   trustedRef = "origin/main",
@@ -73,12 +74,12 @@ export function loadTrustedSecurityPolicy(
   return YAML.parse(raw) as SecurityPolicyConfig;
 }
 
-/** 解析宿主机视角下的真实 HEAD Commit SHA */
+/** Resolves the real host-side HEAD commit SHA. */
 export function getHostHeadSha(repoDir: string): string {
   return safeGit(repoDir, ["rev-parse", "HEAD"]).trim();
 }
 
-/** 校验 baseSha 仍是 headSha 的祖先，防止沙箱内 Agent 执行 git reset / rebase 改写历史 */
+/** Checks that baseSha is still an ancestor of headSha to catch sandbox git reset/rebase history rewrites. */
 export function verifyIsAncestor(repoDir: string, baseSha: string, headSha: string): boolean {
   try {
     safeGit(repoDir, ["merge-base", "--is-ancestor", baseSha, headSha]);
@@ -89,8 +90,8 @@ export function verifyIsAncestor(repoDir: string, baseSha: string, headSha: stri
 }
 
 /**
- * 使用三点语法（base...head）与 --no-renames 获取真实变更文件及状态码，
- * 避免主干前进后两点 Diff 误报无关文件，并防止重命名绕过受保护路径检查。
+ * Uses three-dot diff syntax (base...head) with --no-renames to collect changed files and statuses.
+ * Prevents false positives when main advances and stops rename tricks from bypassing protected-path checks.
  */
 export function collectChangedFiles(
   repoDir: string,
@@ -119,7 +120,7 @@ export function collectChangedFiles(
     .filter((entry) => entry.path.length > 0);
 }
 
-/** 统计真实增删总行数（三点比较，跳过二进制文件 "-" 行） */
+/** Counts total added and deleted lines across the three-dot diff (skipping binary "-" rows). */
 export function countDiffLines(repoDir: string, baseSha: string, headSha: string): number {
   const out = safeGit(repoDir, [
     "diff",
@@ -152,10 +153,10 @@ function escalateOneLevel(level: RiskLevel): RiskLevel {
 }
 
 /**
- * 三因子风险等级判定：
- * 1. 路径风险就高原则（特判：纯新增测试文件 status === 'A' 可按 L0 评估，改删已有测试最低 L1）
- * 2. 变更规模上限（超过文件数或增删行数上限自动升一级）
- * 3. 作者信任度（非可信作者发起的 L0 强制升为 L1）
+ * Three-factor risk evaluation:
+ * 1. Highest path risk wins (exception: newly added test files with status === 'A' may stay L0; modifying/deleting existing tests is at least L1);
+ * 2. Change size caps (exceeding file or line limits escalates one level);
+ * 3. Author trust (untrusted authors escalate L0 to L1).
  */
 export function evaluateRiskLevel(
   changedFiles: ChangedFileEntry[],
@@ -169,18 +170,17 @@ export function evaluateRiskLevel(
   for (const entry of changedFiles) {
     let fileRisk: RiskLevel | null = null;
 
-    // 优先命中 L2，绝不因测试文件特判降低 L2 风险（例如 tests/auth/**）
+    // Match L2 first so test-file carve-outs never downgrade L2 paths (e.g. tests/auth/**).
     if (policy.path_rules.L2.some((p) => minimatch(entry.path, p, { dot: true }))) {
       fileRisk = "L2";
     } else if (entry.status === "A" && isTestFile(entry.path, policy)) {
-      // 纯新增测试文件允许按 L0 评估，修改或删除已有测试仍归入 L1
       fileRisk = "L0";
     } else if (policy.path_rules.L1.some((p) => minimatch(entry.path, p, { dot: true }))) {
       fileRisk = "L1";
     } else if (policy.path_rules.L0.some((p) => minimatch(entry.path, p, { dot: true }))) {
       fileRisk = "L0";
     } else {
-      // 未知路径保守按 L1 处理
+      // Unknown paths default conservatively to L1.
       fileRisk = "L1";
     }
 
@@ -189,7 +189,7 @@ export function evaluateRiskLevel(
     }
   }
 
-  // 规模上限检查
+  // Change size threshold check.
   const levelRule = policy.levels[highest];
   if (
     (levelRule.max_changed_files !== null && changedFiles.length > levelRule.max_changed_files) ||
@@ -198,7 +198,7 @@ export function evaluateRiskLevel(
     highest = escalateOneLevel(highest);
   }
 
-  // 非可信作者不得走 L0 免人工审批通道
+  // Untrusted authors cannot take the L0 auto-merge fast path.
   if (highest === "L0" && policy.levels.L0.require_trusted_author && !trustedAuthor) {
     highest = "L1";
   }
@@ -213,20 +213,20 @@ export interface HostPostCheckOutcome {
   warnings: string[];
   changedFiles: ChangedFileEntry[];
   totalChangedLines: number;
-  /** 若门禁处于 observe 模式，记录本应拦截的问题但 ok 保持 true */
+  /** Violations recorded when gate mode is observe (ok stays true). */
   observedViolations: string[];
-  /** 维护者人工 PR 触碰的受保护路径（需强制升为 L2 并由 CODEOWNER 审批） */
+  /** Protected paths touched by a human maintainer PR (escalated to L2 for CODEOWNER review). */
   protectedPathsTouched: string[];
 }
 
 /**
- * 宿主机侧不可绕过的后置校验：
- * 1. 历史祖先完整性（防 reset/rebase，永远硬阻断）
- * 2. 禁止修改/删除任务级 forbiddenPaths 与主干受保护路径（三点 Diff + --no-renames）
- *    - 默认（包括全部 Agent 沙箱与 agent/* 分支）触碰受保护路径一律硬阻断；
- *    - 仅当显式传入 allowProtectedPathsForMaintainer=true（人类维护者非 agent/* PR）时，
- *      将受保护路径记录至 protectedPathsTouched 交由调用方强制升为 L2 + CODEOWNER 审批。
- * 3. 双层防作弊：新增跳过标记 + 测试文件删除 + 测试断言净减少 + 动态基线对比
+ * Unbypassable host-side post-check:
+ * 1. History integrity (always hard-blocks reset/rebase);
+ * 2. Task forbiddenPaths and protected-path enforcement (three-dot diff + --no-renames);
+ *    - Hard-blocks by default for all sandboxes and agent/* branches;
+ *    - When allowProtectedPathsForMaintainer=true (human maintainer non-agent/* PR),
+ *      records touched paths in protectedPathsTouched so callers escalate to L2 + CODEOWNER review.
+ * 3. Two-layer anti-tamper: skip markers + test deletion + net assertion drops + dynamic baseline comparison.
  */
 export function runHostPostCheck(params: {
   repoDir: string;
@@ -236,11 +236,11 @@ export function runHostPostCheck(params: {
   policy: RiskPolicyConfig;
   baselineTests?: NormalizedTestSummary;
   currentTests?: NormalizedTestSummary;
-  /** 仅限人类维护者非 agent/* PR 使用：受保护路径不硬阻断，改升 L2 + 显著告警交 CODEOWNER 审 */
+  /** Human maintainer non-agent/* PRs only: escalate protected paths to L2 + CODEOWNER warning instead of hard-blocking. */
   allowProtectedPathsForMaintainer?: boolean;
   /**
-   * 是否强制要求 baseSha 为 headSha 的直接祖先（默认 true，用于沙箱防止 Agent reset/rebase 改写历史）。
-   * GitHub PR 三点 Diff 场景应传 false（仅校验存在合法 merge-base，避免误拦落后于 main 的分支或外部 Fork PR）。
+   * Whether baseSha must be a direct ancestor of headSha (default true for sandboxes to catch reset/rebase).
+   * Pass false for GitHub PR three-dot diffs (only requires a common merge-base so stale branches/forks work).
    */
   requireBaseIsAncestor?: boolean;
 }): HostPostCheckOutcome {
@@ -259,13 +259,18 @@ export function runHostPostCheck(params: {
   const observedViolations: string[] = [];
   const protectedPathsTouched: string[] = [];
 
-  // 1. 历史完整性校验：沙箱强制祖先关系；PR 三点 Diff 强制存在共同 merge-base
+  // 1. History integrity: ancestor check for sandboxes, merge-base check for PR three-dot diffs.
   if (requireBaseIsAncestor) {
     if (!verifyIsAncestor(repoDir, baseSha, headSha)) {
       return {
         ok: false,
         violation: "FORBIDDEN_PATH_TOUCHED",
-        details: [`检测到非法历史改写：${baseSha} 不再是 ${headSha} 的祖先提交`],
+        details: [
+          msg(
+            `Illegal history rewrite detected: ${baseSha} is no longer an ancestor of ${headSha}`,
+            `检测到非法历史改写：${baseSha} 不再是 ${headSha} 的祖先提交`
+          ),
+        ],
         warnings,
         changedFiles: [],
         totalChangedLines: 0,
@@ -280,7 +285,12 @@ export function runHostPostCheck(params: {
       return {
         ok: false,
         violation: "FORBIDDEN_PATH_TOUCHED",
-        details: [`未找到共同祖先（merge-base）：${baseSha} 与 ${headSha} 不在同一提交历史中`],
+        details: [
+          msg(
+            `No common ancestor (merge-base) found: ${baseSha} and ${headSha} do not share commit history`,
+            `未找到共同祖先（merge-base）：${baseSha} 与 ${headSha} 不在同一提交历史中`
+          ),
+        ],
         warnings,
         changedFiles: [],
         totalChangedLines: 0,
@@ -293,7 +303,7 @@ export function runHostPostCheck(params: {
   const changedFiles = collectChangedFiles(repoDir, baseSha, headSha);
   const totalChangedLines = countDiffLines(repoDir, baseSha, headSha);
 
-  // 2a. 任务级显式禁改路径：任何身份均硬阻断
+  // 2a. Explicit task-level forbidden paths: hard-block for every identity.
   const explicitForbidden = changedFiles.filter((entry) =>
     forbiddenPaths.some((pattern) => minimatch(entry.path, pattern, { dot: true }))
   );
@@ -301,8 +311,11 @@ export function runHostPostCheck(params: {
     return {
       ok: false,
       violation: "FORBIDDEN_PATH_TOUCHED",
-      details: explicitForbidden.map(
-        (entry) => `触碰任务禁止修改路径 (${entry.status}): ${entry.path}`
+      details: explicitForbidden.map((entry) =>
+        msg(
+          `Touched task-forbidden path (${entry.status}): ${entry.path}`,
+          `触碰任务禁止修改路径 (${entry.status}): ${entry.path}`
+        )
       ),
       warnings,
       changedFiles,
@@ -312,7 +325,7 @@ export function runHostPostCheck(params: {
     };
   }
 
-  // 2b. 受保护路径校验：Agent / 非可信作者一律硬阻断；人类维护者 PR 转 L2 + CODEOWNER 守门
+  // 2b. Protected paths: hard-block for agents/untrusted authors; escalate to L2 + CODEOWNER for maintainer PRs.
   const protectedPatterns = policy.trusted_policy_origin.protected_files;
   const touchedProtected = changedFiles.filter((entry) =>
     protectedPatterns.some((pattern) => minimatch(entry.path, pattern, { dot: true }))
@@ -322,8 +335,11 @@ export function runHostPostCheck(params: {
       return {
         ok: false,
         violation: "FORBIDDEN_PATH_TOUCHED",
-        details: touchedProtected.map(
-          (entry) => `触碰受保护/禁止修改路径 (${entry.status}): ${entry.path}`
+        details: touchedProtected.map((entry) =>
+          msg(
+            `Touched protected/forbidden path (${entry.status}): ${entry.path}`,
+            `触碰受保护/禁止修改路径 (${entry.status}): ${entry.path}`
+          )
         ),
         warnings,
         changedFiles,
@@ -334,11 +350,14 @@ export function runHostPostCheck(params: {
     }
     protectedPathsTouched.push(...touchedProtected.map((e) => `${e.status}: ${e.path}`));
     warnings.push(
-      `本 PR 修改了 ${touchedProtected.length} 个受保护路径，已强制升为 L2，须由 CODEOWNER 审批合入。`
+      msg(
+        `This PR modifies ${touchedProtected.length} protected path(s) and has been escalated to L2; CODEOWNER approval is required.`,
+        `本 PR 修改了 ${touchedProtected.length} 个受保护路径，已强制升为 L2，须由 CODEOWNER 审批合入。`
+      )
     );
   }
 
-  // 3. 防作弊校验（支持 off / observe / enforce 三态）
+  // 3. Anti-tamper verification (off / observe / enforce).
   if (policy.gate_modes.anti_tamper === "off") {
     return {
       ok: true,
@@ -353,16 +372,21 @@ export function runHostPostCheck(params: {
 
   const tamperHits: string[] = [];
 
-  // 3a. 禁止删除已有测试文件
+  // 3a. Disallow deleting existing test files.
   if (policy.anti_tamper.block_test_file_deletion) {
     for (const entry of changedFiles) {
       if (entry.status === "D" && isTestFile(entry.path, policy)) {
-        tamperHits.push(`疑似弱化测试：删除已有测试文件 ${entry.path}`);
+        tamperHits.push(
+          msg(
+            `Suspected test weakening: deleted existing test file ${entry.path}`,
+            `疑似弱化测试：删除已有测试文件 ${entry.path}`
+          )
+        );
       }
     }
   }
 
-  // 3b. 静态 Diff 检查（跳过标记 + 规避注释 + 测试文件断言净减少）
+  // 3b. Static diff inspection (skip markers + suppression comments + net assertion drops).
   const diffText = safeGit(repoDir, [
     "diff",
     "--no-ext-diff",
@@ -387,36 +411,52 @@ export function runHostPostCheck(params: {
     for (const line of hunk.added) {
       for (const s of skipRegexes) {
         if (s.regex.test(line)) {
-          tamperHits.push(`疑似弱化测试（${hunk.file} 新增 ${s.raw}）: ${line.slice(0, 100)}`);
+          tamperHits.push(
+            msg(
+              `Suspected test weakening (${hunk.file} added ${s.raw}): ${line.slice(0, 100)}`,
+              `疑似弱化测试（${hunk.file} 新增 ${s.raw}）: ${line.slice(0, 100)}`
+            )
+          );
         }
       }
       for (const w of warnRegexes) {
         if (w.regex.test(line)) {
-          warnings.push(`检测到检查规避注释（${hunk.file} 命中 ${w.raw}）: ${line.slice(0, 100)}`);
+          warnings.push(
+            msg(
+              `Suppression comment detected (${hunk.file} matched ${w.raw}): ${line.slice(0, 100)}`,
+              `检测到检查规避注释（${hunk.file} 命中 ${w.raw}）: ${line.slice(0, 100)}`
+            )
+          );
         }
       }
     }
 
-    // 针对测试文件统计断言语句净变化，拦截“删断言换绿灯”
+    // Track net assertion changes in test files to block deleting assertions to turn tests green.
     if (policy.anti_tamper.block_assertion_net_decrease && isTestFile(hunk.file, policy)) {
       const addedAssertions = countMatchingLines(hunk.added, assertionRegexes);
       const removedAssertions = countMatchingLines(hunk.removed, assertionRegexes);
       if (removedAssertions > addedAssertions) {
         tamperHits.push(
-          `疑似弱化测试（${hunk.file} 断言净减少 ${removedAssertions - addedAssertions} 处：+${addedAssertions}/-${removedAssertions}）`
+          msg(
+            `Suspected test weakening (${hunk.file} net assertion drop of ${removedAssertions - addedAssertions}: +${addedAssertions}/-${removedAssertions})`,
+            `疑似弱化测试（${hunk.file} 断言净减少 ${removedAssertions - addedAssertions} 处：+${addedAssertions}/-${removedAssertions}）`
+          )
         );
       }
     }
   }
 
-  // 3c. 动态测试与覆盖率基线对比
+  // 3c. Dynamic test and coverage baseline comparison.
   if (baselineTests && currentTests) {
     if (
       policy.anti_tamper.block_skipped_count_increase &&
       currentTests.skipped > baselineTests.skipped
     ) {
       tamperHits.push(
-        `测试跳过数增加：基线 ${baselineTests.skipped} → 当前 ${currentTests.skipped}`
+        msg(
+          `Skipped test count increased: baseline ${baselineTests.skipped} -> current ${currentTests.skipped}`,
+          `测试跳过数增加：基线 ${baselineTests.skipped} → 当前 ${currentTests.skipped}`
+        )
       );
     }
     if (
@@ -424,7 +464,10 @@ export function runHostPostCheck(params: {
       currentTests.executed < baselineTests.executed
     ) {
       tamperHits.push(
-        `执行测试总数减少：基线 ${baselineTests.executed} → 当前 ${currentTests.executed}`
+        msg(
+          `Executed test count decreased: baseline ${baselineTests.executed} -> current ${currentTests.executed}`,
+          `执行测试总数减少：基线 ${baselineTests.executed} → 当前 ${currentTests.executed}`
+        )
       );
     }
     if (
@@ -434,7 +477,10 @@ export function runHostPostCheck(params: {
       const drop = baselineTests.line_coverage_pct - currentTests.line_coverage_pct;
       if (drop > policy.anti_tamper.max_coverage_drop_percent) {
         tamperHits.push(
-          `行覆盖率下降 ${drop.toFixed(2)}%（超过阈值 ${policy.anti_tamper.max_coverage_drop_percent}%）`
+          msg(
+            `Line coverage dropped by ${drop.toFixed(2)}% (exceeds limit ${policy.anti_tamper.max_coverage_drop_percent}%)`,
+            `行覆盖率下降 ${drop.toFixed(2)}%（超过阈值 ${policy.anti_tamper.max_coverage_drop_percent}%）`
+          )
         );
       }
     }
@@ -476,7 +522,7 @@ export function runHostPostCheck(params: {
   };
 }
 
-/** 根据前缀映射表解析模型所属厂商家族（用于 endpoint_and_prefix 模式异构校验） */
+/** Resolves a model's provider family from prefix mappings (used in endpoint_and_prefix mode). */
 export function resolveProviderFamilyByPrefix(
   modelId: string,
   prefixMap: Record<string, string[]> = {}
@@ -490,7 +536,7 @@ export function resolveProviderFamilyByPrefix(
   return null;
 }
 
-/** 归一化 URL 主机名（小写并剥离 IPv6 方括号，如 [::1] -> ::1） */
+/** Normalizes a URL hostname (lowercases and strips IPv6 brackets such as [::1] -> ::1). */
 function normalizeHostname(hostname: string): string {
   const lower = hostname.trim().toLowerCase();
   if (lower.startsWith("[") && lower.endsWith("]")) {
@@ -499,40 +545,52 @@ function normalizeHostname(hostname: string): string {
   return lower;
 }
 
-/** 校验目标网关 URL 主机是否位于允许列表 */
+/** Checks whether the target gateway URL host is in the allowed list. */
 function isEndpointHostAllowed(
   endpointUrl: string | undefined,
   allowedHosts: string[],
   options: { requireHttps?: boolean } = {}
 ): { ok: boolean; reason?: string } {
   if (!endpointUrl || !endpointUrl.trim()) {
-    return { ok: false, reason: "缺少端点 URL（Fail-Closed 拒绝）" };
+    return {
+      ok: false,
+      reason: msg("Missing endpoint URL (fail-closed)", "缺少端点 URL（Fail-Closed 拒绝）"),
+    };
   }
   let parsed: URL;
   try {
     parsed = new URL(endpointUrl);
   } catch {
-    return { ok: false, reason: `非法端点 URL: ${endpointUrl}` };
+    return {
+      ok: false,
+      reason: msg(`Invalid endpoint URL: ${endpointUrl}`, `非法端点 URL: ${endpointUrl}`),
+    };
   }
   if (options.requireHttps && parsed.protocol !== "https:") {
     return {
       ok: false,
-      reason: `endpoint_and_prefix 模式强制使用 HTTPS，拒绝明文协议 (${parsed.protocol}): ${endpointUrl}`,
+      reason: msg(
+        `endpoint_and_prefix mode requires HTTPS; rejected protocol (${parsed.protocol}): ${endpointUrl}`,
+        `endpoint_and_prefix 模式强制使用 HTTPS，拒绝明文协议 (${parsed.protocol}): ${endpointUrl}`
+      ),
     };
   }
   const host = normalizeHostname(parsed.hostname);
   const allowed = allowedHosts.some((h) => normalizeHostname(h) === host);
   if (!allowed) {
-    return { ok: false, reason: `端点域名未在允许白名单内: ${host}` };
+    return {
+      ok: false,
+      reason: msg(`Endpoint host not in allowlist: ${host}`, `端点域名未在允许白名单内: ${host}`),
+    };
   }
   return { ok: true };
 }
 
 /**
- * 单源真相：校验单个模型与其实际调用端点是否满足安全与驻留策略。
- * - strict_id：逐模型 ID 精确匹配 allowed_models、角色、驻留层级与 ZDR；
- * - endpoint_and_prefix：强制端点 URL 非空且为 HTTPS，域名命中 allowed_endpoint_hosts，模型匹配厂商前缀；
- * - loopback_only：强制端点 URL 非空，主机名（兼容 IPv6 ::1）命中 loopback_hosts。
+ * Single source of truth: validates one model and its target endpoint against security and residency policies.
+ * - strict_id: exact match against allowed_models, role, residency tier, and ZDR;
+ * - endpoint_and_prefix: requires non-empty HTTPS endpoint on allowed_endpoint_hosts and known vendor prefix;
+ * - loopback_only: requires non-empty endpoint whose host (including IPv6 ::1) is in loopback_hosts.
  */
 export function validateSingleModelEndpoint(params: {
   modelId: string;
@@ -542,7 +600,7 @@ export function validateSingleModelEndpoint(params: {
   label?: string;
 }): { ok: boolean; providerFamily?: string | null; reason?: string } {
   const { modelId, endpointUrl, role, securityPolicy } = params;
-  const label = params.label ?? "模型";
+  const label = params.label ?? msg("Model", "模型");
   const mode = securityPolicy.model_policy?.mode ?? "strict_id";
   const prefixMap = securityPolicy.model_policy?.provider_family_prefixes ?? {};
 
@@ -557,7 +615,10 @@ export function validateSingleModelEndpoint(params: {
     if (!hostCheck.ok) {
       return {
         ok: false,
-        reason: `${label}在 loopback_only 模式下校验失败：${hostCheck.reason}`,
+        reason: msg(
+          `${label} failed loopback_only validation: ${hostCheck.reason}`,
+          `${label}在 loopback_only 模式下校验失败：${hostCheck.reason}`
+        ),
       };
     }
     const family =
@@ -572,7 +633,10 @@ export function validateSingleModelEndpoint(params: {
     if (!hostCheck.ok) {
       return {
         ok: false,
-        reason: `${label}在 endpoint_and_prefix 模式下校验失败：${hostCheck.reason}`,
+        reason: msg(
+          `${label} failed endpoint_and_prefix validation: ${hostCheck.reason}`,
+          `${label}在 endpoint_and_prefix 模式下校验失败：${hostCheck.reason}`
+        ),
       };
     }
     const family =
@@ -581,40 +645,67 @@ export function validateSingleModelEndpoint(params: {
     if (!family) {
       return {
         ok: false,
-        reason: `${label}未匹配任何已知厂商前缀或白名单: ${modelId}`,
+        reason: msg(
+          `${label} did not match any known provider prefix or allowlist: ${modelId}`,
+          `${label}未匹配任何已知厂商前缀或白名单: ${modelId}`
+        ),
       };
     }
     return { ok: true, providerFamily: family };
   }
 
-  // 默认 strict_id：逐模型 ID 精确白名单校验（最严基线）
+  // Default strict_id: exact model ID allowlist check (strictest baseline).
   const entry = securityPolicy.allowed_models.find((m) => m.id === modelId);
   if (!entry) {
-    return { ok: false, reason: `${label}未在合规白名单内: ${modelId}` };
+    return {
+      ok: false,
+      reason: msg(`${label} is not in compliance allowlist: ${modelId}`, `${label}未在合规白名单内: ${modelId}`),
+    };
   }
   const allowedTiers = new Set(securityPolicy.data_residency.allowed_residency_tiers);
   if (!allowedTiers.has(entry.residency)) {
-    return { ok: false, reason: `${label}数据驻留层级未获批准: ${entry.residency}` };
+    return {
+      ok: false,
+      reason: msg(
+        `${label} residency tier is not approved: ${entry.residency}`,
+        `${label}数据驻留层级未获批准: ${entry.residency}`
+      ),
+    };
   }
   if (securityPolicy.data_residency.enforce_no_cross_border && entry.residency === "global_zdr") {
-    return { ok: false, reason: `${label}在强制不出境模式下禁止使用 global_zdr: ${entry.id}` };
+    return {
+      ok: false,
+      reason: msg(
+        `${label} cannot use global_zdr when enforce_no_cross_border is enabled: ${entry.id}`,
+        `${label}在强制不出境模式下禁止使用 global_zdr: ${entry.id}`
+      ),
+    };
   }
   if (entry.residency === "global_zdr" && entry.zero_data_retention !== true) {
     return {
       ok: false,
-      reason: `${label}使用 global_zdr 时必须声明 zero_data_retention: true (${entry.id})`,
+      reason: msg(
+        `${label} must declare zero_data_retention: true when using global_zdr (${entry.id})`,
+        `${label}使用 global_zdr 时必须声明 zero_data_retention: true (${entry.id})`
+      ),
     };
   }
   if (role && !entry.roles.includes(role)) {
-    return { ok: false, reason: `${label}未被授权用于 ${role} 角色: ${modelId}` };
+    return {
+      ok: false,
+      reason: msg(
+        `${label} is not authorized for role ${role}: ${modelId}`,
+        `${label}未被授权用于 ${role} 角色: ${modelId}`
+      ),
+    };
   }
   return { ok: true, providerFamily: entry.provider_family };
 }
 
 /**
- * 校验编码模型与安全语义评审模型是否同时满足：
- * 1. 各自通过 validateSingleModelEndpoint 单源合规校验（endpoint_and_prefix / loopback_only 缺失 URL 直接 Fail-Closed）；
- * 2. 异构要求下属于不同厂商家族（provider_family）。
+ * Validates that coding and security-review models both:
+ * 1. Pass validateSingleModelEndpoint (missing URL fails closed under endpoint_and_prefix / loopback_only);
+ * 2. Belong to different provider families when heterogeneous review is required.
  */
 export function validateCompliantHeterogeneousPair(params: {
   codingModelId: string;
@@ -637,7 +728,7 @@ export function validateCompliantHeterogeneousPair(params: {
     modelId: codingModelId,
     endpointUrl: codingEndpointUrl,
     securityPolicy,
-    label: "编码模型",
+    label: msg("Coding model", "编码模型"),
   });
   if (!codingCheck.ok) {
     return { ok: false, reason: codingCheck.reason };
@@ -648,7 +739,7 @@ export function validateCompliantHeterogeneousPair(params: {
     endpointUrl: securityEndpointUrl,
     role: "security_review",
     securityPolicy,
-    label: "安全评审模型",
+    label: msg("Security reviewer model", "安全评审模型"),
   });
   if (!securityCheck.ok) {
     return { ok: false, reason: securityCheck.reason };
@@ -661,7 +752,10 @@ export function validateCompliantHeterogeneousPair(params: {
     if (codingModelId === securityModelId || (codingFamily && securityFamily && codingFamily === securityFamily)) {
       return {
         ok: true,
-        warning: `loopback_only 模式下编码与安全评审同属家族/模型（${codingModelId} / ${securityModelId}），建议条件允许时使用异构模型。`,
+        warning: msg(
+          `In loopback_only mode, coding and security review share the same model/family (${codingModelId} / ${securityModelId}); prefer heterogeneous models when available.`,
+          `loopback_only 模式下编码与安全评审同属家族/模型（${codingModelId} / ${securityModelId}），建议条件允许时使用异构模型。`
+        ),
       };
     }
     return { ok: true };
@@ -670,7 +764,10 @@ export function validateCompliantHeterogeneousPair(params: {
   if (codingFamily && securityFamily && codingFamily === securityFamily) {
     return {
       ok: false,
-      reason: `异构模型校验失败：编码与安全评审同属厂商家族 ${codingFamily}`,
+      reason: msg(
+        `Heterogeneous model check failed: coding and security review share provider family ${codingFamily}`,
+        `异构模型校验失败：编码与安全评审同属厂商家族 ${codingFamily}`
+      ),
     };
   }
   return { ok: true };

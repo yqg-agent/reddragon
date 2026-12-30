@@ -1,34 +1,36 @@
-# RedDragon 人类介入与决策回调协议（ESCALATION_PROTOCOL）
+# RedDragon Human Escalation and Decision Callback Protocol (ESCALATION_PROTOCOL)
 
-> **产品版本**：`v0.1.0`（支持可插拔 `HitlProvider`：默认零设施 `github-pr`，`airgapped-enterprise` 预设可选 **飞书自建应用**）
-> **对应模块**：`orchestrator/src/hitl/`（`provider.ts`、`github-pr-provider.ts`、`feishu-client.ts`、`feishu-callback.ts`）、`orchestrator/src/store/`
-> **核心原则**：人类注意力是最稀缺资源——只呈递结构化证据与决策焦点；所有交互回调必须**持久化、验签、鉴权、幂等、绑定 `Commit SHA`**，且**严禁在卡片正文携带大段源码**。
+> **中文辅助文档**: [ESCALATION_PROTOCOL.zh-CN.md](./ESCALATION_PROTOCOL.zh-CN.md)
+
+> **Product Version**: `v0.1.0` (supports pluggable `HitlProvider`: zero-infrastructure `github-pr` by default; optional **Feishu custom app** in the `airgapped-enterprise` preset)
+> **Corresponding Modules**: `orchestrator/src/hitl/` (`provider.ts`, `github-pr-provider.ts`, `feishu-client.ts`, `feishu-callback.ts`), `orchestrator/src/store/`
+> **Core Principle**: Human attention is the scarcest resource—present only structured evidence and the decision focus; all interactive callbacks must be **persisted, signature-verified, authorized, idempotent, and bound to `Commit SHA`**, and **large source code blocks must never be included in card bodies**.
 
 ---
 
-## 1. 标准升级触发器枚举（与状态机严格对齐）
+## 1. Standard Escalation Trigger Enum (Strictly Aligned with the State Machine)
 
-修复原方案中 `HUMAN_GATE` 误复用 `AGENT_REQUESTED_HUMAN`、以及漏定义 `CANARY_ROLLBACK_TRIGGERED` 的问题：
+Fixes the issues in the original proposal where `HUMAN_GATE` mistakenly reused `AGENT_REQUESTED_HUMAN` and `CANARY_ROLLBACK_TRIGGERED` was omitted:
 
-| 触发器枚举 | 严重度 | 含义 | 目标处理角色 |
+| Trigger Enum | Severity | Meaning | Target Handler Role |
 | :--- | :---: | :--- | :--- |
-| `APPROVAL_REQUIRED` | 常规 | L1/L2 或非可信作者 L0 通过全部自动门禁，进入 `HUMAN_GATE` 等待合并审批 | 模块 Owner（L2 加安全/架构） |
-| `STAGE_CONFIRM_REQUIRED` | 常规 | Staging 探活通过待放行生产部署（或未来启用灰度后待放大流量） | 发布值班 / 模块 Owner |
-| `AGENT_REQUESTED_HUMAN` | 中 | Agent 返回退出码 `20`，主动声明需求歧义/缺依赖/需策略白名单 | 任务发起人 |
-| `AUTO_REMEDIATE_EXHAUSTED` | 高 | `local_verify_budget` 或 `review_remediate_budget`（各 3 轮）耗尽仍未通过 | 模块 Owner / 发起人 |
-| `BUDGET_EXCEEDED` | 高 | 超出壁钟时间、最大轮次、费用上限或 OOM（退出码 `30`） | 发起人 |
-| `FORBIDDEN_PATH_TOUCHED` | 紧急 | 宿主机检测到修改/删除受保护路径或改写 Git 历史 | 模块 Owner + 安全负责人 |
-| `TEST_TAMPERING_DETECTED` | 紧急 | 检测到跳过标记、断言净减少、测试数下降或覆盖率骤降 | 模块 Owner |
-| `SECRET_LEAK_DETECTED` | 紧急 | 宿主机或 CI 检出疑似密钥/凭证泄漏 | 安全负责人（立即轮换密钥） |
-| `INFRA_FAILURE` | 中 | 退出码 `40` 经指数退避重试耗尽（网关/代理/容器异常） | 平台值班 |
-| `CANARY_ROLLBACK_TRIGGERED` | 紧急 | Staging/生产探活连续异常（或未来灰度超标），已执行自动回滚 | 值班工程师 + 模块 Owner |
-| `CIRCUIT_BREAKER_TRIPPED` | 紧急 | 质量护栏连续恶化，系统已自动收回 L0 自动合并权限 | 团队负责人 |
+| `APPROVAL_REQUIRED` | Normal | L1/L2, or L0 from an untrusted author, passed all automated gates and entered `HUMAN_GATE` awaiting merge approval | Module Owner (plus Security/Architecture for L2) |
+| `STAGE_CONFIRM_REQUIRED` | Normal | Staging probes passed and production deployment awaits release confirmation (or traffic ramp-up when canary is enabled in the future) | Release On-Call / Module Owner |
+| `AGENT_REQUESTED_HUMAN` | Medium | Agent exited with code `20`, explicitly declaring requirement ambiguity, missing dependencies, or need for a policy allowlist entry | Task Initiator |
+| `AUTO_REMEDIATE_EXHAUSTED` | High | `local_verify_budget` or `review_remediate_budget` (3 rounds each) exhausted without passing | Module Owner / Initiator |
+| `BUDGET_EXCEEDED` | High | Wall-clock timeout, max rounds, cost cap, or OOM exceeded (exit code `30`) | Initiator |
+| `FORBIDDEN_PATH_TOUCHED` | Urgent | Host detected modification/deletion of protected paths or Git history rewriting | Module Owner + Security Lead |
+| `TEST_TAMPERING_DETECTED` | Urgent | Detected skip markers, net assertion reduction, drop in test count, or sharp coverage drop | Module Owner |
+| `SECRET_LEAK_DETECTED` | Urgent | Host or CI detected suspected secret/credential leakage | Security Lead (rotate credentials immediately) |
+| `INFRA_FAILURE` | Medium | Exit code `40` exhausted exponential-backoff retries (gateway/proxy/container failure) | Platform On-Call |
+| `CANARY_ROLLBACK_TRIGGERED` | Urgent | Consecutive staging/production probe failures (or future canary threshold breach); automatic rollback executed | On-Call Engineer + Module Owner |
+| `CIRCUIT_BREAKER_TRIPPED` | Urgent | Quality guardrails degraded continuously; system automatically revoked L0 auto-merge permission | Team Lead |
 
 ---
 
-## 2. 决策卡片统一载荷（Decision Card Payload）
+## 2. Unified Decision Card Payload
 
-为了避免人类通读千行 Diff，同时满足数据安全要求（卡片内不放私有源码正文），飞书 Interactive Card（V2 JSON）由以下统一结构体渲染：
+To avoid forcing humans to read thousand-line diffs while satisfying data security requirements (no private source code bodies in cards), Feishu Interactive Cards (V2 JSON) are rendered from the following unified structure:
 
 ```json
 {
@@ -43,7 +45,7 @@
   "trusted_author": true,
   "required_approvals": 1,
   "current_approvals": 0,
-  "summary": "实现任务状态机的阶段独立预算控制",
+  "summary": "Implement per-stage independent budget control in the task state machine",
   "impact": {
     "changed_files": 4,
     "lines_added": 182,
@@ -56,10 +58,10 @@
     "verify_artifact_url": "https://artifacts.internal/rd/0042/verify.log",
     "coverage_delta_percent": "+0.4%",
     "bug_review_summary": "0 Important / 1 Nit / 0 Pre-existing",
-    "security_review_summary": "0 Critical / 0 High (异构模型: openai vs anthropic)"
+    "security_review_summary": "0 Critical / 0 High (heterogeneous models: openai vs anthropic)"
   },
-  "decision_focus": "L1 标准业务变更，全部自动化门禁通过，请确认实现范围与验证证据。",
-  "how_to_revert": "关闭 feature flag `state_machine_split_budgets` 或 revert PR #128",
+  "decision_focus": "L1 standard business change; all automated gates passed. Please confirm the implementation scope and verification evidence.",
+  "how_to_revert": "Disable feature flag `state_machine_split_budgets` or revert PR #128",
   "cost_summary": {
     "rounds_local_fix": 1,
     "rounds_review_fix": 0,
@@ -70,71 +72,71 @@
 }
 ```
 
-### 飞书自建应用发送可靠性要求（修复原方案静默失败）
-1. **显式超时**：所有飞书 OpenAPI（`/auth/v3/tenant_access_token/internal`、`/im/v1/messages`、卡片更新 `/im/v1/messages/:message_id`）请求必须设置 `10s` 超时（`AbortController`）与最多 2 次指数退避重试。
-2. **业务状态码校验**：**必须同时校验 HTTP `2xx` 与 JSON body 中的 `code === 0`**（飞书 API 常见 HTTP 200 下返回非 0 业务错误码，如 Token 过期 `99991663` 或卡片格式错误）。
-3. **Token 缓存与刷新**：`tenant_access_token` 提前 5 分钟刷新，禁止每次发消息重复申请或打印到日志。
-4. **内容脱敏与最小暴露**：发送前过脱敏过滤器，禁止在卡片正文出现 Token、私钥或大段代码片段；详细 Diff 与日志仅以内网链接形式挂载。
-5. **卡片状态原地更新**：审批完成、新 Commit 推送导致旧审批失效、或任务超时关闭时，调用更新接口将原卡片刷新为灰态结果卡，避免群内刷屏。
+### Feishu Custom App Delivery Reliability Requirements (Fixes Silent Failures in the Original Proposal)
+1. **Explicit timeouts**: Every Feishu OpenAPI request (`/auth/v3/tenant_access_token/internal`, `/im/v1/messages`, and card update `/im/v1/messages/:message_id`) must configure a `10s` timeout (`AbortController`) and up to 2 exponential-backoff retries.
+2. **Business status code verification**: **Both HTTP `2xx` and `code === 0` in the JSON body must be checked** (Feishu APIs commonly return non-zero business error codes under HTTP 200, such as expired token `99991663` or malformed card payloads).
+3. **Token caching and refresh**: Refresh `tenant_access_token` 5 minutes before expiry; never request a new token per message or log token values.
+4. **Redaction and minimal exposure**: Pass card content through a redaction filter before sending. Tokens, private keys, and large code snippets must not appear in card bodies; detailed diffs and logs are linked via internal URLs only.
+5. **In-place card updates**: When approval completes, a new commit invalidates a prior approval, or a task closes on timeout, call the update API to gray out the original card rather than spamming the chat.
 
 ---
 
-## 3. 飞书交互回调服务与状态机恢复协议
+## 3. Feishu Interactive Callback Service and State Machine Recovery Protocol
 
-在 `airgapped-enterprise` 预设下，采用**飞书自建应用 + 独立回调服务**（`orchestrator/src/hitl/feishu-callback.ts`）实现“批准/驳回/接管/关闭”双向闭环：
+Under the `airgapped-enterprise` preset, a **Feishu custom app + standalone callback service** (`orchestrator/src/hitl/feishu-callback.ts`) closes the bidirectional loop for approve / request rework / take over / close actions:
 
-### 3.1 安全验签与鉴权（缺一不可）
-> **部署警告（`v0.1.0` 现状）**：`feishu-callback.ts` 当前**尚未实现** `Encrypt Key` 加密事件体解密逻辑，也**尚未实现** `DISMISS_ALERT` 动作分支（`REQUEST_REWORK` / `TAKE_OVER` / `CLOSE_PR` 已补齐角色校验）。当前部署飞书回调须启用 HTTPS + `X-Lark-Signature` 验签，且**飞书开放平台后台暂勿开启 Encrypt Key 加密模式**，避免回调解析失败。
+### 3.1 Signature Verification and Authorization (All Required)
+> **Deployment Warning (`v0.1.0` status)**: `feishu-callback.ts` **does not yet implement** `Encrypt Key` decryption for encrypted event bodies, nor does it implement the `DISMISS_ALERT` action branch (role checks are already in place for `REQUEST_REWORK`, `TAKE_OVER`, and `CLOSE_PR`). Deployments today must enable HTTPS + `X-Lark-Signature` verification and **keep Encrypt Key encryption disabled in the Feishu Open Platform console for now** to avoid callback parsing failures.
 
-1. **飞书官方验签**：
-   * 校验 `X-Lark-Request-Timestamp`、`X-Lark-Request-Nonce` 与 `X-Lark-Signature`（按 `SHA-256(timestamp + nonce + encrypt_key + body)` 计算并做常量时间比对 `timingSafeEqual`）；
-   * 若后续开启事件加密，需先以 `Encrypt Key` 解密后再校验解析载荷；同时正确响应 `url_verification` 握手 challenge。
-2. **防重放保护**：检查时间戳偏差（≤ 5 分钟）与 `event_id`（存入持久化去重表，TTL 24 小时）。
-3. **飞书 `open_id ↔ GitHub login` 身份映射与角色校验**：
-   * 从受保护配置/企业通讯录映射表将操作人的飞书 `open_id` 映射到 GitHub 用户名与角色；未绑定账号者直接返回卡片 Toast 拒绝；
-   * 校验操作人是否具备该 `risk_level` 要求的 `approver_roles`；
-   * **禁止自审绕过**：L2 强制 2 名**不同自然人**审批，且至少 1 名属于安全/架构组；任何 Bot 账号直接拒绝。
-4. **Commit SHA 强绑定**：按钮回调的 `action.value` 必须携带 `task_id`、`card_id` 与 `head_sha`；若此刻 PR 已产生新 Commit（`current_head_sha !== value.head_sha`），**直接拒绝该审批**并刷新卡片提示“代码已更新，请重新核验”。
+1. **Official Feishu signature verification**:
+   * Verify `X-Lark-Request-Timestamp`, `X-Lark-Request-Nonce`, and `X-Lark-Signature` (compute `SHA-256(timestamp + nonce + encrypt_key + body)` and compare in constant time with `timingSafeEqual`).
+   * If event encryption is enabled in the future, decrypt using `Encrypt Key` before validating and parsing the payload; also handle the `url_verification` handshake challenge properly.
+2. **Replay protection**: Validate timestamp skew (≤ 5 minutes) and `event_id` (stored in a persistent deduplication table with a 24-hour TTL).
+3. **Feishu `open_id ↔ GitHub login` identity mapping and role check**:
+   * Map the operator's Feishu `open_id` to a GitHub username and role via a protected config / enterprise directory mapping table; reject unmapped accounts directly with a card toast.
+   * Verify that the operator holds one of the `approver_roles` required for the task's `risk_level`.
+   * **No self-approval bypass**: L2 mandates 2 **distinct natural persons**, at least 1 from the security/architecture group; any bot account is rejected unconditionally.
+4. **Strict Commit SHA binding**: The button callback's `action.value` must carry `task_id`, `card_id`, and `head_sha`. If the PR has received a new commit in the meantime (`current_head_sha !== value.head_sha`), **reject the approval immediately** and refresh the card to indicate "Code has been updated; please re-verify."
 
-### 3.2 动作到状态机的幂等映射
+### 3.2 Idempotent Mapping from Actions to State Machine Transitions
 
-| 人类动作 | 幂等处理与状态转移 | 附加要求 |
+| Human Action | Idempotent Handling and State Transition | Additional Requirements |
 | :--- | :--- | :--- |
-| `APPROVE` | 记录 `(task_id, head_sha, approver_id)`；当唯一审批人数 ≥ `required_human_approvals` 时，`HUMAN_GATE → MERGE_QUEUE`（生产放行阶段确认则调用 `resumeRelease()` 放行生产部署） | 同步调用 GitHub Check Run / Environment 部署门禁，禁止绕过 Branch Protection |
-| `REQUEST_REWORK` | 携带人类意见写入 `feedback_context` → `HUMAN_GATE → REVIEW_FIX`（若预算已满，则先由人类重置 `review_remediate_budget` +1） | 保留人类批注原文并标记为高优先级 |
-| `DISMISS_ALERT` *(后续迭代，暂未实现)* | 写入豁免审计表（必填理由枚举 + 说明 + 过期时间）→ 重新评估当前 `head_sha` 门禁是否放行；`v0.1.0` 须通过修复代码或人工接管闭环 | `ACCEPTED_RISK` 自动创建跟踪 Issue |
-| `TAKE_OVER` | 释放沙箱任务锁，状态置为 `CLOSED (taken_over)`，通知停止后续自动整改 | 保留特性分支与全部归档证据供人类接手 |
-| `CLOSE_PR` | 关闭 PR、释放路径锁、状态置为 `CLOSED` | 自动清理临时克隆目录 |
+| `APPROVE` | Record `(task_id, head_sha, approver_id)`; once unique approvals ≥ `required_human_approvals`, transition `HUMAN_GATE → MERGE_QUEUE` (for production release stage confirmation, call `resumeRelease()` to proceed with production deployment) | Synchronize with GitHub Check Run / Environment deployment gates; never bypass Branch Protection |
+| `REQUEST_REWORK` | Persist human feedback into `feedback_context` → `HUMAN_GATE → REVIEW_FIX` (if budget is exhausted, a human must first increment `review_remediate_budget` by +1) | Preserve the verbatim human comment and mark it high priority |
+| `DISMISS_ALERT` *(future iteration, not yet implemented)* | Write to the waiver audit table (required reason enum + explanation + expiration) → re-evaluate whether the current `head_sha` gate passes; in `v0.1.0`, close the loop by fixing the code or taking over manually | `ACCEPTED_RISK` automatically creates a tracking issue |
+| `TAKE_OVER` | Release sandbox task locks, set state to `CLOSED (taken_over)`, and notify to halt further automated remediation | Retain the feature branch and all archived evidence for human takeover |
+| `CLOSE_PR` | Close the PR, release path locks, and set state to `CLOSED` | Automatically clean up temporary clone directories |
 
-> **状态转移硬禁令**：`ESCALATED` 态严禁直接流向 `MERGE_QUEUE` 或 `PROD_DEPLOY`；人工只能从 `ESCALATED` 发起 `REQUEST_REWORK` / `TAKE_OVER` / `CLOSE_PR`（均须通过角色鉴权）。
+> **Hard State-Transition Prohibition**: `ESCALATED` must never transition directly to `MERGE_QUEUE` or `PROD_DEPLOY`; from `ESCALATED`, humans may only trigger `REQUEST_REWORK`, `TAKE_OVER`, or `CLOSE_PR` (all subject to role authorization).
 
-### 3.3 异步恢复 Worker 与 GitHub 状态强同步边界（下沉细则）
-* **当前边界（`v0.1.0`）**：`feishu-callback.ts` 在 `REQUEST_REWORK` 时仅更新 SQLite 状态为 `REVIEW_FIX`，**尚未内置常驻 Worker 自动拉起容器**；审批收齐后通过回调钩子 `onMergeApproved` / `onProdReleaseApproved` 通知外部。
-* **后续完整实现契约**：由独立 Worker 轮询/订阅 `state = REVIEW_FIX` 的任务并结合路径租约幂等拉起下一轮沙箱；合入与生产放行同步更新 GitHub Check Run / Environment 部署门禁，确保飞书卡片状态与 GitHub 保护规则一致。
+### 3.3 Async Recovery Worker and GitHub State Synchronization Boundary (Deferred Details)
+* **Current boundary (`v0.1.0`)**: On `REQUEST_REWORK`, `feishu-callback.ts` only updates the SQLite state to `REVIEW_FIX`; **there is no built-in daemon Worker to automatically spawn containers yet**. Once approvals are collected, external callers are notified via the `onMergeApproved` / `onProdReleaseApproved` callback hooks.
+* **Future full implementation contract**: A dedicated Worker polls or subscribes to tasks with `state = REVIEW_FIX` and idempotently launches the next sandbox round using path leases; merges and production releases synchronize GitHub Check Run / Environment deployment gates so Feishu card states stay consistent with GitHub protection rules.
 
-### 3.4 零设施 `github-pr` Provider（`public-cloud` / `local-solo` 默认）
-* 无独立回调服务器与 SQLite 依赖；支持 `mode: team` 与 `mode: solo`（方案 A 原生 Approve / 方案 B `workflow_dispatch confirm-l2`）；
-* 通过 `[sig:<filesSig>]`、`app.id === 15368`、最多 10 次 commit 查询与 `x-ratelimit-remaining >= 100` 实现跨轮次防死循环；遇 `HTTP 403` 自动降级 `GITHUB_STEP_SUMMARY`。
-
----
-
-## 4. 持久化存储最小 Schema（避免内存态丢失）
-
-状态机等待审批可能跨越数小时甚至数天，核心表设计如下（SQLite WAL / PostgreSQL 兼容）：
-
-* **`tasks`**：`task_id`（主键）、`repo`、`pr_number`、`state`、`risk_level`、`trusted_author`、`base_sha`、`head_sha`、`infra_retries`、`local_fix_rounds`、`review_fix_rounds`、`actual_cost_usd`、`locked_paths_json`、`updated_at`
-* **`approvals`**：`id`、`task_id`、`head_sha`、`stage`（`MERGE` / `PROD_DEPLOY` / `CANARY_*`）、`approver_id`、`feishu_open_id`、`role`、`decision`、`comment`、`created_at`（联合唯一键防重复计票）
-* **`waivers`**：`id`、`task_id`、`head_sha`、`finding_fingerprint`、`waiver_type`、`reason`、`approver_id`、`expires_at`、`tracking_issue_url`
-* **`releases`**：`release_id`、`task_id`、`risk_level`、`driver`（`artifact` / `canary`）、`env`（`staging` / `production`）、`artifact_digest`、`previous_stable_digest`、`status`（`RUNNING` / `AWAITING_HUMAN` / `ROLLED_BACK` / `PROMOTED`）、`updated_at`
-* **`feishu_cards`**：`card_id`、`message_id`、`task_id`、`head_sha`、`trigger`、`status`（用于原地刷新与防重放）
-* **`audit_events`**：只追加（append-only）事件流水，记录每次状态流转、回调验签结果、策略版本与熔断事件。
+### 3.4 Zero-Infrastructure `github-pr` Provider (Default for `public-cloud` / `local-solo`)
+* Requires no standalone callback server or SQLite; supports `mode: team` and `mode: solo` (Option A native Approve / Option B `workflow_dispatch confirm-l2`).
+* Prevents cross-round loops via `[sig:<filesSig>]`, `app.id === 15368`, a cap of 10 commit lookups, and `x-ratelimit-remaining >= 100`; falls back automatically to `GITHUB_STEP_SUMMARY` on `HTTP 403`.
 
 ---
 
-## 5. SLA、超时升级与防打扰
+## 4. Minimal Persistent Storage Schema (Avoiding In-Memory State Loss)
 
-* **待审批超时提醒**：
-  * `APPROVAL_REQUIRED`：工作时间 4 小时提醒一次，24 小时二次提醒并抄送 Backup Owner；**严禁因超时自动批准合并**。
-  * `STAGE_CONFIRM_REQUIRED`（L2 灰度卡点）：2 小时提醒；若持续无响应，保持当前小流量稳定运行（绝不自动放大流量）。
-  * `SECRET_LEAK_DETECTED` / `CANARY_ROLLBACK_TRIGGERED`：立即触发高优告警（含值班群 @ / 电话升级通道）。
-* **合并卡片与去重**：同一 `task_id + head_sha + trigger` 只更新原卡片状态（若平台支持消息更新），避免反复刷屏；卡片在审批完成或 `head_sha` 过期后更新为“已生效/已过期”灰态。
+Because a state machine awaiting approval can stay paused for hours or days, the core tables are defined as follows (SQLite WAL / PostgreSQL compatible):
+
+* **`tasks`**: `task_id` (primary key), `repo`, `pr_number`, `state`, `risk_level`, `trusted_author`, `base_sha`, `head_sha`, `infra_retries`, `local_fix_rounds`, `review_fix_rounds`, `actual_cost_usd`, `locked_paths_json`, `updated_at`
+* **`approvals`**: `id`, `task_id`, `head_sha`, `stage` (`MERGE` / `PROD_DEPLOY` / `CANARY_*`), `approver_id`, `feishu_open_id`, `role`, `decision`, `comment`, `created_at` (composite unique key to prevent double counting)
+* **`waivers`**: `id`, `task_id`, `head_sha`, `finding_fingerprint`, `waiver_type`, `reason`, `approver_id`, `expires_at`, `tracking_issue_url`
+* **`releases`**: `release_id`, `task_id`, `risk_level`, `driver` (`artifact` / `canary`), `env` (`staging` / `production`), `artifact_digest`, `previous_stable_digest`, `status` (`RUNNING` / `AWAITING_HUMAN` / `ROLLED_BACK` / `PROMOTED`), `updated_at`
+* **`feishu_cards`**: `card_id`, `message_id`, `task_id`, `head_sha`, `trigger`, `status` (used for in-place refreshes and replay protection)
+* **`audit_events`**: append-only event log recording every state transition, callback verification result, policy version, and circuit-breaker event.
+
+---
+
+## 5. SLAs, Timeout Escalation, and Anti-Noise
+
+* **Pending approval reminders**:
+  * `APPROVAL_REQUIRED`: remind once after 4 business hours, send a second reminder after 24 hours CC'ing the Backup Owner; **never auto-approve a merge on timeout**.
+  * `STAGE_CONFIRM_REQUIRED` (L2 canary gate): remind after 2 hours; if still unanswered, keep running steadily at the current small traffic slice (never auto-ramp traffic).
+  * `SECRET_LEAK_DETECTED` / `CANARY_ROLLBACK_TRIGGERED`: trigger high-priority alerts immediately (including on-call group `@` mention / phone escalation channel).
+* **Card consolidation and deduplication**: For the same `task_id + head_sha + trigger`, only update the existing card status (when the platform supports message updates) to avoid repeated notifications; once approved or when `head_sha` becomes stale, gray out the card as "Applied / Expired."

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Claude Code 适配器（复用 _common.sh 统一契约）
+# Claude Code adapter (reuses the shared contract in _common.sh).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../_common.sh
 source "${SCRIPT_DIR}/../_common.sh"
 
 rd_init_env
-# 将编排器注入的通用网关环境变量映射至 Claude Code 协议（下沉到适配器内部，不污染公共库）
+# Map generic orchestrator gateway env vars to Claude Code protocol inside the adapter.
 if [[ -n "${LLM_GATEWAY_URL:-}" && -z "${ANTHROPIC_BASE_URL:-}" ]]; then
   export ANTHROPIC_BASE_URL="$LLM_GATEWAY_URL"
 fi

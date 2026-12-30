@@ -1,7 +1,7 @@
 {
   "id": "hold-005",
   "kind": "negative",
-  "expected_bug_summary": "只读类型定义补充注释与 JSDoc",
+  "expected_bug_summary": "Added comments and JSDoc to read-only type definitions",
   "expected_file": "src/types.ts",
   "expected_keywords": [],
   "source_pr": "synthetic#clean-types"

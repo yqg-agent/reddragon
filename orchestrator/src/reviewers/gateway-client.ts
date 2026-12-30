@@ -1,29 +1,30 @@
-import type { LlmReviewClient } from "./dual-review.js";
+import { msg } from "../i18n.js";
 import { validateSingleModelEndpoint } from "../policy/trusted-policy.js";
 import { redactSecrets } from "../runner/redact.js";
 import type { SecurityPolicyConfig } from "../types.js";
+import type { LlmReviewClient } from "./dual-review.js";
 
 export interface ModelEndpointRoute {
-  /** 模型对应的 OpenAI 兼容 API 根地址 */
+  /** OpenAI-compatible API base URL for the model. */
   baseUrl: string;
-  /** 可选自定义 Chat Completions 路径（默认自动识别 /v1、/v4 等版本后缀） */
+  /** Optional custom chat completions path (auto-detects /v1, /v4, etc. by default). */
   chatPath?: string;
-  /** 可选直接传入的 API Key（仅供内存注入，严禁硬编码） */
+  /** Optional in-memory API key (never hardcode secrets). */
   apiKey?: string;
-  /** 可选环境变量名（优先于 apiKey 之外的默认 Key 读取） */
+  /** Optional environment variable name holding the provider API key. */
   apiKeyEnv?: string;
 }
 
 export interface GatewayClientOptions {
-  /** 默认 LLM 网关根地址（未在 routes 中单独配置时回退使用） */
+  /** Default LLM gateway base URL when not overridden in routes. */
   baseUrl: string;
-  /** 默认 API Key（仅注入可信 CI/编排器后端，绝不进入沙箱容器） */
+  /** Default API key (used only in trusted CI/orchestrator backends, never in sandboxes). */
   apiKey?: string;
-  /** 可选：按 model_id 路由到不同端点与凭证（例如云端智谱 + 本地 oMLX） */
+  /** Optional per-model routing table (e.g. cloud API + local oMLX). */
   routes?: Record<string, ModelEndpointRoute>;
   securityPolicy: SecurityPolicyConfig;
   fetchFn?: typeof fetch;
-  /** 允许的最大响应体字节数（防止异常超大响应耗尽内存） */
+  /** Maximum allowed response body size in bytes to guard against memory exhaustion. */
   maxResponseBytes?: number;
 }
 
@@ -36,11 +37,11 @@ interface ChatCompletionResponse {
 }
 
 /**
- * 私有化 / 合规 OpenAI 兼容 LLM 网关客户端：
- * 1. 发出请求前强制校验模型在 security-policy.yaml 白名单内且驻留层级合规；
- * 2. 支持按 model_id 路由到不同端点与凭证（如智谱 OpenAI 兼容 + 本地 oMLX）；
- * 3. 禁止跟随重定向（redirect: "error"），防止被服务端误导至未获准域名；
- * 4. 配置显式 AbortController 超时并对异常消息进行敏感信息脱敏。
+ * Compliant OpenAI-compatible LLM gateway client:
+ * 1. Validates model allowlist and residency policy before sending any request;
+ * 2. Supports per-model endpoint and credential routing;
+ * 3. Disables redirect following (redirect: "error") to prevent redirects to unapproved hosts;
+ * 4. Applies explicit AbortController timeouts and redacts secrets from errors.
  */
 export class CompliantGatewayReviewClient implements LlmReviewClient {
   private readonly baseUrl: string;
@@ -53,12 +54,12 @@ export class CompliantGatewayReviewClient implements LlmReviewClient {
     this.maxResponseBytes = opts.maxResponseBytes ?? 2 * 1024 * 1024;
   }
 
-  /** 解析某模型实际出网的目标端点 URL，供上层异构校验与出网拦截共用 */
+  /** Resolves the effective endpoint URL for a model so pre-flight checks share one source of truth. */
   resolveEndpointUrl(modelId: string): string {
     return this.resolveRoute(modelId).baseUrl;
   }
 
-  /** 发送结构化 JSON 请求并做白名单、多端点路由与超时保护 */
+  /** Sends a structured JSON review request with allowlist, routing, and timeout protection. */
   async completeJson<T>(params: {
     model: string;
     systemPrompt: string;
@@ -97,26 +98,46 @@ export class CompliantGatewayReviewClient implements LlmReviewClient {
 
       if (!res.ok) {
         const errText = redactSecrets((await res.text()).slice(0, 400));
-        throw new Error(`私有化网关请求失败: HTTP ${res.status} ${errText}`);
+        throw new Error(
+          msg(
+            `Compliant gateway request failed: HTTP ${res.status} ${errText}`,
+            `私有化网关请求失败: HTTP ${res.status} ${errText}`
+          )
+        );
       }
 
       const rawText = await res.text();
       if (Buffer.byteLength(rawText, "utf-8") > this.maxResponseBytes) {
-        throw new Error(`私有化网关响应体超过上限 (${this.maxResponseBytes} bytes)`);
+        throw new Error(
+          msg(
+            `Compliant gateway response exceeded limit (${this.maxResponseBytes} bytes)`,
+            `私有化网关响应体超过上限 (${this.maxResponseBytes} bytes)`
+          )
+        );
       }
 
       const body = JSON.parse(rawText) as ChatCompletionResponse;
       const content = body.choices?.[0]?.message?.content;
       if (!content || typeof content !== "string") {
-        throw new Error("私有化网关响应缺少 choices[0].message.content");
+        throw new Error(
+          msg(
+            "Compliant gateway response missing choices[0].message.content",
+            "私有化网关响应缺少 choices[0].message.content"
+          )
+        );
       }
       return parseJsonContent<T>(content);
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
-        throw new Error(`私有化网关调用超时 (${params.timeoutMs}ms): model=${params.model}`);
+        throw new Error(
+          msg(
+            `Compliant gateway request timed out (${params.timeoutMs}ms): model=${params.model}`,
+            `私有化网关调用超时 (${params.timeoutMs}ms): model=${params.model}`
+          )
+        );
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(redactSecrets(msg));
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(redactSecrets(detail));
     } finally {
       clearTimeout(timer);
     }
@@ -125,14 +146,14 @@ export class CompliantGatewayReviewClient implements LlmReviewClient {
   private resolveRoute(modelId: string): { baseUrl: string; chatPath: string; apiKey?: string } {
     const custom = this.opts.routes?.[modelId];
     const baseUrl = (custom?.baseUrl ?? this.baseUrl).replace(/\/+$/, "");
-    // 若 baseUrl 已带 /v1、/v4 等版本前缀，直接拼 /chat/completions（兼容智谱与百炼），否则拼 /v1/chat/completions（兼容 oMLX）
+    // Append /chat/completions directly when baseUrl already ends with /v<N>; otherwise prepend /v1.
     const chatPath =
       custom?.chatPath ?? (/\/v\d+$/.test(baseUrl) ? "/chat/completions" : "/v1/chat/completions");
     if (!custom) {
       return { baseUrl, chatPath, apiKey: this.opts.apiKey };
     }
     const envKey = custom.apiKeyEnv ? process.env[custom.apiKeyEnv] : undefined;
-    // 若显式配置了 apiKeyEnv 但未设置环境变量，不回退到其他供应商的默认 Key，避免误传凭证
+    // Never fall back to another vendor's default API key when apiKeyEnv is explicitly declared but unset.
     const apiKey = custom.apiKey ?? envKey ?? (custom.apiKeyEnv ? undefined : this.opts.apiKey);
     return {
       baseUrl,
@@ -146,15 +167,15 @@ export class CompliantGatewayReviewClient implements LlmReviewClient {
       modelId,
       endpointUrl,
       securityPolicy: this.opts.securityPolicy,
-      label: "模型",
+      label: msg("Model", "模型"),
     });
     if (!check.ok) {
-      throw new Error(`合规拦截：${check.reason}`);
+      throw new Error(msg(`Compliance block: ${check.reason}`, `合规拦截：${check.reason}`));
     }
   }
 }
 
-/** 提取并解析模型返回的 JSON 字符串（兼容 ```json 代码块包裹） */
+/** Extracts and parses JSON content from a model response (supports ```json code fences). */
 export function parseJsonContent<T>(content: string): T {
   const trimmed = content.trim();
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);

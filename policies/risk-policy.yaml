@@ -1,6 +1,6 @@
 schema_version: "2.1"
 
-# 策略、评审规范与验证脚本强制从受保护主干读取，严禁信任 PR 分支修改版本
+# Policies, review guides, and verification scripts are always loaded from the protected base branch.
 trusted_policy_origin:
   branch: "origin/main"
   protected_files:
@@ -15,7 +15,7 @@ trusted_policy_origin:
     - ".github/workflows/**"
     - "Dockerfile*"
 
-# 仅在此集合内的可信作者才允许走 L0 免人工审批通道（Bot 账号严禁加入）
+# Only trusted authors listed here may take the L0 auto-merge fast path (never add bots).
 trusted_authors:
   teams: []
   users:
@@ -23,7 +23,7 @@ trusted_authors:
     - "yqg-agent"
   allow_bots: []
 
-# 阶段独立预算与默认重试参数
+# Stage-independent retry budgets and default timeouts
 defaults:
   infra_retry_limit: 2
   infra_backoff_seconds: [10, 30]
@@ -32,7 +32,7 @@ defaults:
   max_wall_time_sec: 1800
   invalidate_approvals_on_new_commit: true
 
-# 门禁三态开关（off / observe / enforce），新门禁默认先 observe
+# Three-state gate switches (off / observe / enforce); new gates start in observe
 gate_modes:
   anti_tamper: "observe"
   reliability_checklist: "observe"
@@ -40,7 +40,7 @@ gate_modes:
   ai_security_review: "enforce"
   l0_auto_merge: "off"
 
-# 风险等级定义（路径风险 + 规模上限 + 作者信任度 三因子判定）
+# Risk levels (evaluated by path risk + change size + author trust)
 levels:
   L0:
     max_changed_files: 10
@@ -76,7 +76,7 @@ levels:
     require_heterogeneous_security_review: true
     release_strategy: "staging_auto_prod_dual_confirm"
 
-# 路径到风险等级映射（遵循就高原则；纯新增测试文件由引擎特判可降为 L0）
+# Path-to-risk mapping (highest match wins; newly added test files may evaluate as L0)
 path_rules:
   L2:
     - ".github/workflows/**"
@@ -109,7 +109,7 @@ path_rules:
     - "docs/**"
     - "**/*.md"
 
-# 双层防作弊规则
+# Two-layer anti-tamper rules
 anti_tamper:
   block_test_skip_patterns:
     - "\\.skip\\("

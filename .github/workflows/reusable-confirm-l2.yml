@@ -4,33 +4,32 @@ on:
   workflow_call:
     inputs:
       runs_on:
-        description: "Runner 标签 JSON 字符串，默认 [\"ubuntu-latest\"]"
+        description: "Runner labels JSON string, default [\"ubuntu-latest\"]"
         required: false
         type: string
         default: '["ubuntu-latest"]'
       gate_image:
-        description: "不可变门禁镜像（必须包含 @sha256:<64位hex> 摘要，严禁可变 Tag）"
+        description: "Immutable gate image pinned to @sha256:<64-hex> digest (no mutable tags)"
         required: true
         type: string
       pr_number:
-        description: "目标 PR 编号"
+        description: "Target PR number"
         required: true
         type: string
       head_sha:
-        description: "精确绑定的 40 位 Commit SHA"
+        description: "Exact 40-character bound commit SHA"
         required: true
         type: string
       reason:
-        description: "人工核验理由（至少 8 字）"
+        description: "Manual verification reason (at least 8 chars)"
         required: true
         type: string
 
-# 顶层零权限，所有权限严格下沉至 Job 级最小集
-# 独立拆分自 reusable-gate.yml，避免 GitHub Actions workflow_call 静态校验要求 PR gate 也持有 actions: write
+# Zero top-level permissions; split from reusable-gate.yml so PR gate stays on actions: read.
 permissions: {}
 
 jobs:
-  # mode: solo 方案 B 人工手动确认（零 issue_comment、防 TOCTOU、禁止豁免确定性红线）
+  # mode: solo option B manual confirmation (no issue_comment, TOCTOU-safe, cannot waive hard blocks).
   confirm-l2:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ fromJSON(inputs.runs_on) }}
@@ -41,17 +40,17 @@ jobs:
       pull-requests: read
       actions: write
     steps:
-      - name: 1. 强校验门禁镜像摘要
+      - name: 1. Enforce immutable gate image digest
         env:
           GATE_IMAGE: ${{ inputs.gate_image }}
         run: |
           set -euo pipefail
           if [[ ! "$GATE_IMAGE" =~ ^.+@sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::gate_image 必须锁定 @sha256:<64位hex> 不可变摘要。"
+            echo "::error::gate_image must pin an immutable @sha256:<64-hex> digest."
             exit 1
           fi
 
-      - name: 2. 检出受保护主干审批配置
+      - name: 2. Check out protected base-branch approver config
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: refs/heads/${{ github.ref_name }}
@@ -60,7 +59,7 @@ jobs:
           submodules: false
           lfs: false
 
-      - name: 3. 核验硬规则并写入不可变 reddragon/l2-approval 凭证
+      - name: 3. Verify hard rules and record immutable reddragon/l2-approval check run
         env:
           GATE_IMAGE: ${{ inputs.gate_image }}
           GH_TOKEN: ${{ github.token }}

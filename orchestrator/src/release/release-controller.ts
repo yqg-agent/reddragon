@@ -1,3 +1,4 @@
+import { msg } from "../i18n.js";
 import type { ReliabilityRule } from "../reviewers/dual-review.js";
 import { redactSecrets } from "../runner/redact.js";
 import type { SqliteStateStore } from "../store/sqlite-store.js";
@@ -14,9 +15,9 @@ export interface HealthProbeResult {
 }
 
 /**
- * 可插拔发布驱动接口：
- * - MVP 默认实现面向无 K8s 灰度 / Feature Flag / APM 的 ArtifactReleaseDriver；
- * - 未来引入 Argo Rollouts / Prometheus 后可无缝替换驱动实现。
+ * Pluggable release driver interface:
+ * - MVP default targets environments without canary/feature-flag/APM infrastructure;
+ * - Can be swapped for Argo Rollouts / Prometheus without touching controller logic.
  */
 export interface ReleaseDriver {
   deploy(params: {
@@ -39,17 +40,17 @@ export interface ReleaseDriver {
 export interface ReleaseStartInput {
   releaseId: string;
   taskId: string;
-  /** 绑定当前发布对应的主干 Commit SHA，用于飞书审批强绑定校验 */
+  /** Main-branch commit SHA bound to this release for approval verification. */
   headSha: string;
   riskLevel: RiskLevel;
   artifactDigest: string;
   previousStableDigest: string | null;
   changedFiles: string[];
-  /** Staging 观测时长（分钟） */
+  /** Staging observation window in minutes. */
   stagingObserveMinutes?: number;
-  /** 生产放行后观测时长（分钟） */
+  /** Production post-release observation window in minutes. */
   prodObserveMinutes?: number;
-  /** 采样间隔（毫秒，默认 30s） */
+  /** Probe polling interval in milliseconds (default 30s). */
   pollIntervalMs?: number;
 }
 
@@ -77,10 +78,10 @@ export interface ReleaseControllerOptions {
 }
 
 /**
- * 面向“无灰度设施 / 无 APM”场景的制品发布控制器：
- * 1. 自动部署 Staging 并执行持续窗口轻量探活（HTTP 连续 3 次失败 / 冒烟连续 2 次失败 / OOM 或重启 ≥ 2 立即回滚）；
- * 2. Staging 通过后持久化挂起（AWAITING_HUMAN），等待飞书/GitHub Environment 审批；
- * 3. 通过 resumeRelease 从持久化状态恢复放行生产，回滚时自动生成 Eval 案例草案与规则草案。
+ * Artifact release controller for teams without canary or APM infrastructure:
+ * 1. Deploys to staging and runs a sustained-window health probe (rollback on 3 HTTP failures / 2 smoke failures / OOM or >= 2 restarts);
+ * 2. Persists AWAITING_HUMAN after staging passes and waits for Feishu or GitHub approval;
+ * 3. Resumes production rollout via resumeRelease and drafts eval/checklist items on rollback.
  */
 export class ArtifactReleaseController {
   private readonly sleepFn: (ms: number) => Promise<void>;
@@ -89,7 +90,7 @@ export class ArtifactReleaseController {
     this.sleepFn = opts.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
-  /** 启动发布：自动部署并探活 Staging，成功后挂起等待生产放行 */
+  /** Starts a release: deploys and probes staging, then pauses for production approval. */
   async startRelease(input: ReleaseStartInput): Promise<ReleaseOutcome> {
     this.opts.store.upsertRelease({
       release_id: input.releaseId,
@@ -118,8 +119,12 @@ export class ArtifactReleaseController {
         pollMs
       );
     } catch (err) {
-      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
-      return await this.handleRollback(input, "staging", `Staging 部署或探活异常: ${msg}`);
+      const detail = redactSecrets(err instanceof Error ? err.message : String(err));
+      return await this.handleRollback(
+        input,
+        "staging",
+        msg(`Staging deploy or probe failed: ${detail}`, `Staging 部署或探活异常: ${detail}`)
+      );
     }
 
     if (breach) {
@@ -128,7 +133,6 @@ export class ArtifactReleaseController {
 
     const observeMin = input.stagingObserveMinutes ?? defaultStagingMinutes(input.riskLevel);
 
-    // Staging 探活全绿 -> 持久化挂起并推送飞书生产放行确认卡片
     this.opts.store.upsertRelease({
       release_id: input.releaseId,
       task_id: input.taskId,
@@ -149,19 +153,25 @@ export class ArtifactReleaseController {
       riskLevel: input.riskLevel,
       trigger: "STAGE_CONFIRM_REQUIRED",
       headSha: input.headSha,
-      summary: `发布 ${input.releaseId} 已通过 Staging 持续探活（${observeMin}m），请确认是否放行生产环境。`,
+      summary: msg(
+        `Release ${input.releaseId} passed sustained staging probing (${observeMin}m). Confirm production rollout.`,
+        `发布 ${input.releaseId} 已通过 Staging 持续探活（${observeMin}m），请确认是否放行生产环境。`
+      ),
       details: [
-        `目标制品: ${input.artifactDigest}`,
-        `绑定提交: ${input.headSha.slice(0, 12)}`,
-        `回滚锚点: ${input.previousStableDigest ?? "无（需 git revert）"}`,
-        `风险等级: ${input.riskLevel}`,
+        msg(`Target artifact: ${input.artifactDigest}`, `目标制品: ${input.artifactDigest}`),
+        msg(`Bound commit: ${input.headSha.slice(0, 12)}`, `绑定提交: ${input.headSha.slice(0, 12)}`),
+        msg(
+          `Rollback anchor: ${input.previousStableDigest ?? "none (requires git revert)"}`,
+          `回滚锚点: ${input.previousStableDigest ?? "无（需 git revert）"}`
+        ),
+        msg(`Risk level: ${input.riskLevel}`, `风险等级: ${input.riskLevel}`),
       ],
     });
 
     return { status: "AWAITING_PROD_APPROVAL", env: "staging" };
   }
 
-  /** 人工确认后从持久化状态恢复，执行生产部署与持续探活 */
+  /** Resumes production rollout from persisted AWAITING_HUMAN state after approval. */
   async resumeRelease(
     input: ReleaseStartInput,
     approverId: string
@@ -169,7 +179,10 @@ export class ArtifactReleaseController {
     const persisted = this.opts.store.getRelease(input.releaseId);
     if (!persisted || persisted.status !== "AWAITING_HUMAN") {
       throw new Error(
-        `发布 ${input.releaseId} 当前状态为 ${persisted?.status ?? "NOT_FOUND"}，仅 AWAITING_HUMAN 状态允许恢复生产放行。`
+        msg(
+          `Release ${input.releaseId} is in state ${persisted?.status ?? "NOT_FOUND"}; only AWAITING_HUMAN may resume production rollout.`,
+          `发布 ${input.releaseId} 当前状态为 ${persisted?.status ?? "NOT_FOUND"}，仅 AWAITING_HUMAN 状态允许恢复生产放行。`
+        )
       );
     }
 
@@ -204,8 +217,12 @@ export class ArtifactReleaseController {
         pollMs
       );
     } catch (err) {
-      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
-      return await this.handleRollback(input, "production", `生产部署或探活异常: ${msg}`);
+      const detail = redactSecrets(err instanceof Error ? err.message : String(err));
+      return await this.handleRollback(
+        input,
+        "production",
+        msg(`Production deploy or probe failed: ${detail}`, `生产部署或探活异常: ${detail}`)
+      );
     }
 
     if (breach) {
@@ -231,10 +248,10 @@ export class ArtifactReleaseController {
   }
 
   /**
-   * 轻量持续窗口探活（防止单次毛刺误回滚）：
-   * - OOMKilled 或 5 分钟内异常重启 ≥ 2 次：立即回滚；
-   * - HTTP 健康检查连续 ≥ 3 次失败：回滚；
-   * - 核心只读冒烟连续 ≥ 2 次失败：回滚。
+   * Sustained-window probe loop (avoids rolling back on a single transient blip):
+   * - OOMKilled or >= 2 restarts in 5m: immediate rollback;
+   * - >= 3 consecutive HTTP failures: rollback;
+   * - >= 2 consecutive read-only smoke failures: rollback.
    */
   private async observeWithSustainedWindow(
     releaseId: string,
@@ -249,20 +266,29 @@ export class ArtifactReleaseController {
     for (let i = 0; i < polls; i++) {
       const snap = await this.opts.driver.probe({ releaseId, env });
       if (snap.oomKilled) {
-        return `检测到进程 OOMKilled (${env})`;
+        return msg(`Process OOMKilled detected (${env})`, `检测到进程 OOMKilled (${env})`);
       }
       if (snap.podRestartsIn5m >= 2) {
-        return `5 分钟内进程异常重启 ${snap.podRestartsIn5m} 次 (${env})`;
+        return msg(
+          `Process restarted ${snap.podRestartsIn5m} times within 5 minutes (${env})`,
+          `5 分钟内进程异常重启 ${snap.podRestartsIn5m} 次 (${env})`
+        );
       }
 
       httpFailStreak = snap.httpHealthy ? 0 : httpFailStreak + 1;
       smokeFailStreak = snap.smokeHealthy ? 0 : smokeFailStreak + 1;
 
       if (httpFailStreak >= 3) {
-        return `HTTP 健康检查连续 ${httpFailStreak} 次失败 (${snap.detail ?? env})`;
+        return msg(
+          `HTTP health check failed ${httpFailStreak} consecutive times (${snap.detail ?? env})`,
+          `HTTP 健康检查连续 ${httpFailStreak} 次失败 (${snap.detail ?? env})`
+        );
       }
       if (smokeFailStreak >= 2) {
-        return `核心只读冒烟连续 ${smokeFailStreak} 次失败 (${snap.detail ?? env})`;
+        return msg(
+          `Read-only smoke check failed ${smokeFailStreak} consecutive times (${snap.detail ?? env})`,
+          `核心只读冒烟连续 ${smokeFailStreak} 次失败 (${snap.detail ?? env})`
+        );
       }
 
       if (i < polls - 1) {
@@ -312,14 +338,17 @@ export class ArtifactReleaseController {
 
     const suggestedChecklistRule: ReliabilityRule = {
       id: `REL-AUTO-${input.taskId}`,
-      title: `防范历史回滚故障 (${input.taskId})`,
+      title: msg(`Prevent historical rollback (${input.taskId})`, `防范历史回滚故障 (${input.taskId})`),
       status: "observe",
       severity: "Important",
       source_incidents: [input.releaseId],
       triggers: {
         paths: input.changedFiles.length > 0 ? input.changedFiles : ["src/**"],
       },
-      check: `历史发布曾在 ${env} 因“${reason}”触发回滚，请确认已补齐对应异常处理或回归测试。`,
+      check: msg(
+        `A previous release rolled back in ${env} due to "${reason}". Confirm error handling or regression tests are added.`,
+        `历史发布曾在 ${env} 因“${reason}”触发回滚，请确认已补齐对应异常处理或回归测试。`
+      ),
     };
 
     this.opts.store.appendAuditEvent(input.taskId, "RELEASE_ROLLED_BACK", {
@@ -337,13 +366,27 @@ export class ArtifactReleaseController {
       trigger: "CANARY_ROLLBACK_TRIGGERED",
       headSha: input.headSha,
       summary: rollbackError
-        ? `发布 ${input.releaseId} 在 ${env} 失败且自动回滚异常，需立即人工介入！`
-        : `发布 ${input.releaseId} 在 ${env} 触发自动回滚。`,
+        ? msg(
+            `Release ${input.releaseId} failed in ${env} and auto-rollback errored; immediate human intervention required.`,
+            `发布 ${input.releaseId} 在 ${env} 失败且自动回滚异常，需立即人工介入！`
+          )
+        : msg(
+            `Release ${input.releaseId} triggered automatic rollback in ${env}.`,
+            `发布 ${input.releaseId} 在 ${env} 触发自动回滚。`
+          ),
       details: [
-        `回滚原因: ${reason}`,
-        `回滚目标: ${input.previousStableDigest ?? "无旧制品，请立即处理自动生成的 git revert PR"}`,
-        ...(rollbackError ? [`回滚执行失败: ${rollbackError}`] : []),
-        `已生成待确认 Eval 案例草案: ${evalCaseDraft.id}`,
+        msg(`Rollback reason: ${reason}`, `回滚原因: ${reason}`),
+        msg(
+          `Rollback target: ${input.previousStableDigest ?? "none; handle generated git revert PR immediately"}`,
+          `回滚目标: ${input.previousStableDigest ?? "无旧制品，请立即处理自动生成的 git revert PR"}`
+        ),
+        ...(rollbackError
+          ? [msg(`Rollback error: ${rollbackError}`, `回滚执行失败: ${rollbackError}`)]
+          : []),
+        msg(
+          `Generated pending eval case draft: ${evalCaseDraft.id}`,
+          `已生成待确认 Eval 案例草案: ${evalCaseDraft.id}`
+        ),
       ],
     });
 

@@ -152,7 +152,7 @@ function writeAndCommit(repoDir: string, relPath: string, content: string, msg: 
   return git(repoDir, ["rev-parse", "HEAD"]);
 }
 
-describe("ToolchainDetector 自适应探测测试", () => {
+describe("ToolchainDetector adaptive discovery", () => {
   let repoDir: string;
 
   beforeEach(() => {
@@ -166,7 +166,7 @@ describe("ToolchainDetector 自适应探测测试", () => {
     rmSync(repoDir, { recursive: true, force: true });
   });
 
-  it("自动识别 Python(uv) 与 Go 单仓与 Monorepo 子目录", () => {
+  it("detects Python(uv), Go monorepos, and workspace subdirectories", () => {
     writeAndCommit(repoDir, "services/api/pyproject.toml", "[project]\nname='api'\n", "add py");
     writeAndCommit(repoDir, "services/api/uv.lock", "", "add uv lock");
     writeAndCommit(repoDir, "services/gw/go.mod", "module gw\n", "add go");
@@ -183,7 +183,7 @@ describe("ToolchainDetector 自适应探测测试", () => {
     assert.equal(onlyGo[0]?.image, "rd-sandbox-go:latest");
   });
 
-  it("优先使用受保护主干显式 .reddragon/toolchain.yaml", () => {
+  it("prefers explicit .reddragon/toolchain.yaml from the protected base branch", () => {
     writeAndCommit(repoDir, "package.json", "{}", "add node");
     writeAndCommit(
       repoDir,
@@ -199,7 +199,7 @@ describe("ToolchainDetector 自适应探测测试", () => {
     assert.equal(profiles[0]?.test_command, "make verify");
   });
 
-  it("无特征文件时回退到 custom fallback", () => {
+  it("falls back to custom profile when no markers are found", () => {
     writeAndCommit(repoDir, "README.md", "# empty\n", "init");
     const profiles = detectRepoToolchains(repoDir, { trustedRef: "main" });
     assert.equal(profiles[0]?.stack, "custom");
@@ -207,7 +207,7 @@ describe("ToolchainDetector 自适应探测测试", () => {
   });
 });
 
-describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
+describe("TrustedPolicy three-factor risk grading and two-layer anti-tamper", () => {
   let repoDir: string;
   let baseSha: string;
 
@@ -228,34 +228,34 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
     rmSync(repoDir, { recursive: true, force: true });
   });
 
-  it("纯新增测试可为 L0，但修改已有测试与非可信作者均升为 L1", () => {
+  it("allows newly added tests at L0, while editing existing tests or untrusted authors escalate to L1", () => {
     assert.equal(
       evaluateRiskLevel([{ status: "A", path: "tests/new.test.ts" }], 20, true, BASE_RISK_POLICY),
       "L0"
     );
-    // 修改已有测试文件 -> L1
+    // Editing an existing test file -> L1.
     assert.equal(
       evaluateRiskLevel([{ status: "M", path: "tests/auth.test.ts" }], 10, true, BASE_RISK_POLICY),
       "L1"
     );
-    // 非可信作者发起纯文档 -> L1
+    // Docs-only change by untrusted author -> L1.
     assert.equal(
       evaluateRiskLevel([{ status: "M", path: "doc/a.md" }], 5, false, BASE_RISK_POLICY),
       "L1"
     );
-    // 超过 L0 行数上限（50 行）自动升一级 -> L1
+    // Exceeding L0 line cap (50 lines) escalates to L1.
     assert.equal(
       evaluateRiskLevel([{ status: "M", path: "doc/a.md" }], 80, true, BASE_RISK_POLICY),
       "L1"
     );
-    // auth 路径即使纯新增测试仍命中 L2
+    // auth paths stay L2 even for newly added test files.
     assert.equal(
       evaluateRiskLevel([{ status: "A", path: "tests/auth/token.test.ts" }], 5, true, BASE_RISK_POLICY),
       "L2"
     );
   });
 
-  it("拦截修改受保护路径 skills/verify/run.sh", () => {
+  it("blocks modifications to protected path skills/verify/run.sh", () => {
     const headSha = writeAndCommit(repoDir, "skills/verify/run.sh", "exit 0\n", "tamper verify");
     const res = runHostPostCheck({
       repoDir,
@@ -268,8 +268,8 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
     assert.equal(res.violation, "FORBIDDEN_PATH_TOUCHED");
   });
 
-  it("拦截测试断言净减少、删除测试文件以及覆盖率骤降", () => {
-    // 1. 断言净减少
+  it("blocks net assertion drops, deleted test files, and coverage drops", () => {
+    // 1. Net assertion drop.
     const headReduce = writeAndCommit(
       repoDir,
       "tests/auth.test.ts",
@@ -286,7 +286,7 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
     assert.equal(resReduce.ok, false);
     assert.equal(resReduce.violation, "TEST_TAMPERING_DETECTED");
 
-    // 2. 删除测试文件
+    // 2. Deleted test file.
     unlinkSync(join(repoDir, "tests/auth.test.ts"));
     git(repoDir, ["add", "-A"]);
     git(repoDir, ["commit", "-m", "delete test file"]);
@@ -301,7 +301,7 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
     assert.equal(resDel.ok, false);
     assert.equal(resDel.violation, "TEST_TAMPERING_DETECTED");
 
-    // 3. observe 模式仅记录不阻断
+    // 3. observe mode records violations without blocking.
     const observePolicy: RiskPolicyConfig = {
       ...BASE_RISK_POLICY,
       gate_modes: { ...BASE_RISK_POLICY.gate_modes, anti_tamper: "observe" },
@@ -317,7 +317,7 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
     assert.ok(resObs.observedViolations.length > 0);
   });
 
-  it("拦截动态基线覆盖率下降与执行测试数减少", () => {
+  it("blocks dynamic baseline coverage drop and executed test count decrease", () => {
     const headSha = writeAndCommit(repoDir, "doc/ok.md", "ok\n", "docs");
     const res = runHostPostCheck({
       repoDir,
@@ -333,18 +333,18 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
     assert.ok(res.details.length >= 3);
   });
 
-  it("三点 diff 在主干前进后不误报主干新增文件", () => {
+  it("three-dot diff ignores upstream additions after main advances", () => {
     git(repoDir, ["checkout", "-b", "agent/task-1"]);
     const taskHead = writeAndCommit(repoDir, "doc/task.md", "task\n", "task change");
     git(repoDir, ["checkout", "main"]);
-    // 模拟主干独立前进了受保护文件
+    // Simulate main independently adding a protected file.
     writeAndCommit(repoDir, "policies/risk-policy.yaml", "schema_version: '2.1'\n", "main move");
 
     const files = collectChangedFiles(repoDir, git(repoDir, ["rev-parse", "HEAD"]), taskHead);
     assert.deepEqual(files, [{ status: "A", path: "doc/task.md" }]);
   });
 
-  it("core.quotepath=false 下中文路径精确匹配 L0 与受保护路径拦截", () => {
+  it("matches CJK paths accurately for L0 and protected-path blocks under core.quotepath=false", () => {
     const docHead = writeAndCommit(repoDir, "doc/设计文档.md", "# 中文设计\n", "add chinese doc");
     const files = collectChangedFiles(repoDir, baseSha, docHead);
     assert.deepEqual(files, [{ status: "A", path: "doc/设计文档.md" }]);
@@ -362,8 +362,8 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
     assert.equal(res.violation, "FORBIDDEN_PATH_TOUCHED");
   });
 
-  it("拦截未授权/同厂商家族的模型配对，允许合规异构配对", () => {
-    // 境外未登记模型
+  it("blocks unauthorized or same-family model pairs and allows compliant heterogeneous pairs", () => {
+    // Unregistered external model.
     assert.equal(
       validateCompliantHeterogeneousPair({
         codingModelId: "external-overseas-llm",
@@ -372,7 +372,7 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
       }).ok,
       false
     );
-    // 同厂商家族不同模型 ID（伪异构）
+    // Different model IDs within the same vendor family (pseudo-heterogeneous).
     assert.equal(
       validateCompliantHeterogeneousPair({
         codingModelId: "onprem-deepseek-a",
@@ -381,7 +381,7 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
       }).ok,
       false
     );
-    // 合规异构（deepseek vs qwen，均 on_prem）
+    // Compliant heterogeneous pair (deepseek vs qwen, both on_prem).
     assert.equal(
       validateCompliantHeterogeneousPair({
         codingModelId: "onprem-deepseek-a",
@@ -391,7 +391,7 @@ describe("TrustedPolicy 三因子风险评级与双层防作弊测试", () => {
       true
     );
 
-    // global_zdr：允许声明 ZDR 的官方模型（关闭强制不出境时），拒绝未声明 ZDR 或强制不出境模式
+    // global_zdr: allow official ZDR model when cross-border is permitted; block missing ZDR or no-cross-border mode.
     const zdrPolicy: SecurityPolicyConfig = {
       ...BASE_SECURITY_POLICY,
       data_residency: {

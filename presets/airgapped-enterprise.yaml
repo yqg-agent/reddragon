@@ -1,5 +1,5 @@
-# RedDragon 预设：airgapped-enterprise（企业内网）
-# 适用于自托管 Runner + Squid 白名单正向代理 + 强制数据不出境 + 逐模型 ID 锁死 + 飞书双向卡片
+# RedDragon preset: airgapped-enterprise (enterprise intranet)
+# For self-hosted runners + Squid egress allowlist + no cross-border traffic + strict model ID pinning + Feishu cards
 schema_version: "1.0"
 name: "airgapped-enterprise"
 runner_mode: "self_hosted"

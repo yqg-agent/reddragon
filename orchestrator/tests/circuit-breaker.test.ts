@@ -7,8 +7,8 @@ import { evaluateCircuitBreaker } from "../src/release/circuit-breaker.js";
 import { SqliteStateStore } from "../src/store/sqlite-store.js";
 import type { EscalationCardPayload } from "../src/types.js";
 
-describe("CircuitBreaker 自动熔断降级测试", () => {
-  it("所有指标健康时保持放行且不发送告警", async () => {
+describe("CircuitBreaker automatic downgrade and halt", () => {
+  it("stays open and sends no alerts when all metrics are healthy", async () => {
     const cards: EscalationCardPayload[] = [];
     const res = await evaluateCircuitBreaker({
       snapshot: {
@@ -31,7 +31,7 @@ describe("CircuitBreaker 自动熔断降级测试", () => {
     assert.equal(cards.length, 0);
   });
 
-  it("L0 回滚率超 2% 或连续 Revert 自动降级为 observe 并推送飞书告警", async () => {
+  it("downgrades L0 to observe and notifies when rollback rate exceeds 2% or consecutive reverts hit 2", async () => {
     const cards: EscalationCardPayload[] = [];
     const res = await evaluateCircuitBreaker({
       snapshot: {
@@ -53,7 +53,7 @@ describe("CircuitBreaker 自动熔断降级测试", () => {
     assert.equal(cards[0]?.trigger, "CIRCUIT_BREAKER_TRIPPED");
   });
 
-  it("出现合规越界放行或日预算耗尽时立即暂停无头派发", async () => {
+  it("pauses headless dispatch immediately on compliance breach or daily budget exhaustion", async () => {
     const res = await evaluateCircuitBreaker({
       snapshot: {
         repo: "yqg-agent/reddragon",
@@ -75,7 +75,7 @@ describe("CircuitBreaker 自动熔断降级测试", () => {
     assert.equal(res.nextL0AutoMergeMode, "observe");
   });
 
-  it("熔断状态写入 SQLite 持久化并在显式 reset 前保持拦截", async () => {
+  it("persists circuit-breaker state in SQLite and stays tripped until explicit reset", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rd-cb-"));
     const dbPath = join(dir, "state.db");
     let store = new SqliteStateStore(dbPath);

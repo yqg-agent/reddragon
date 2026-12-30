@@ -1,101 +1,103 @@
-# RedDragon 变更风险分级与门禁策略规范（RISK_POLICY）
+# RedDragon Change Risk Tiering & Gate Policy Specification (RISK_POLICY)
 
-> **产品版本**：`v0.1.0`（策略 `policies/risk-policy.yaml` 为 `schema_version: "2.1"`，产品版本与 Schema 版本相互独立）
-> **对应配置**：`policies/risk-policy.yaml`、`presets/*.yaml`、`CODEOWNERS`、GitHub Rulesets
-> **核心原则**：**风险由变更本身决定（就高原则），轻审批通道仅对可信作者开放，非硬红线新门禁先跑 Observe 模式。**
+> **中文辅助文档**: [RISK_POLICY.zh-CN.md](./RISK_POLICY.zh-CN.md)
+
+> **Product Version**: `v0.1.0` (`policies/risk-policy.yaml` uses `schema_version: "2.1"`; product version and schema version are independent)
+> **Corresponding Configuration**: `policies/risk-policy.yaml`, `presets/*.yaml`, `CODEOWNERS`, GitHub Rulesets
+> **Core Principles**: **Risk is determined by the change itself (highest-match wins), lightweight approval lanes are restricted to trusted authors, and new non-redline gates roll out in Observe mode first.**
 
 ---
 
-## 1. 风险等级判定模型
+## 1. Risk Level Determination Model
 
-一个 PR 最终生效的审批路径由**三项因子共同决定**：
+The final approval path applied to a PR is jointly determined by **three factors**:
 
-1. **路径与内容风险等级**（`L0` / `L1` / `L2`，同时命中多条规则时取最高级）。
-2. **变更规模上限**（超出对应等级文件数或改动行数上限时自动升级一级）。
-3. **发起者信任等级**（`trusted_author`：仅仓库 Owner / 维护者团队成员及通过鉴权的内部自动化可走轻量通道；**外部或未授信作者发起的 L0 强制升为 L1**）。
+1. **Path & content risk level** (`L0` / `L1` / `L2`; when multiple rules match, take the highest level).
+2. **Change size cap** (exceeding the file-count or line-count cap for a tier automatically bumps the change up one tier).
+3. **Initiator trust level** (`trusted_author`: only repository owners, maintainer team members, and authenticated internal automation may use lightweight lanes; **an L0 change initiated by an external or untrusted author is forcibly upgraded to L1**).
 
-> **核心修正**：本方案**禁止**将 `tests/**` 整体划入 `L0` 自动合并。仅**纯新增**测试文件（`status == 'A'`）且未修改/删除任何已有测试断言与基线配置时，才允许按 L0 评估；一旦修改或删除已有测试文件，最低按 **L1** 处理。
+> **Key Revision**: This specification **prohibits** placing all of `tests/**` into the `L0` auto-merge lane. Only **purely newly added** test files (`status == 'A'`) that do not modify or delete any existing test assertions or baseline configurations may be evaluated as L0; any modification or deletion of an existing test file is treated as **at least L1**.
 
-### 1.1 风险等级矩阵
+### 1.1 Risk Level Matrix
 
-| 风险等级 | 典型变更范围 | 规模上限（超过即升一级） | 必需人类审批 | 自动合并 | 发布策略 |
+| Risk Level | Typical Scope | Size Cap (bump +1 tier if exceeded) | Required Human Approvals | Auto-Merge | Release Strategy |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **L0 低风险** | 文档（`doc/**`, `docs/**`, `*.md`）、注释与纯格式修正、**纯新增**单元测试、依赖 Patch 升级（经 SCA 验证） | 文件 ≤ 10 且 增删总行 ≤ 300 | **0**（仅限可信作者；非可信作者升为 L1） | 允许（需熔断器正常且全门禁绿灯） | `staging_auto_prod_manual`（MVP 统一人工确认生产；后续可通过独立 `l0_prod_auto_deploy` 开关开启自动放行） |
-| **L1 标准变更** | 常规业务逻辑、普通 Bug 修复、修改/删除已有测试、内部工具、未命中规则的未知路径 | 文件 ≤ 40 且 增删总行 ≤ 1200 | **1 名**模块 Owner（发起任务的工程师可计入该名额） | 禁止（审批后自动入队列合并） | `staging_auto_prod_manual`（Staging 探活后人工确认生产；未来可平滑切 `canary`） |
-| **L2 高风险** | 鉴权/权限/加密、资金/核心协议、DB Schema 迁移、生产基础设施、**CI/工作流、`policies/**`、`.reddragon/toolchain.yaml`、`CODEOWNERS`、`AGENTS.md`、`REVIEW.md`、`skills/verify/**`、`harness/sandbox/**`、`harness/prompt-audit/**`、`Dockerfile*`** | 无免审上限；大变更建议拆 PR | **2 名**（模块 Owner + 安全/架构负责人） | **严禁** | `staging_auto_prod_dual_confirm`（Staging 探活 + 2 人确认后发生产；未来切 `manual_staged_canary`） |
+| **L0 Low Risk** | Docs (`doc/**`, `docs/**`, `*.md`), comments and pure formatting fixes, **purely added** unit tests, patch dependency upgrades (SCA-verified) | Files ≤ 10 and total added+deleted lines ≤ 300 | **0** (trusted authors only; untrusted authors bumped to L1) | Allowed (requires healthy circuit breaker and all gates green) | `staging_auto_prod_manual` (MVP uniformly requires manual prod confirmation; auto-release may be enabled later via a separate `l0_prod_auto_deploy` toggle) |
+| **L1 Standard Change** | Routine business logic, ordinary bug fixes, modifying/deleting existing tests, internal tooling, unknown paths not matching any rule | Files ≤ 40 and total added+deleted lines ≤ 1200 | **1** module owner (the engineer initiating the task may fill this slot) | Prohibited (auto-queued for merge after approval) | `staging_auto_prod_manual` (manual prod confirmation after Staging smoke check; can smoothly switch to `canary` later) |
+| **L2 High Risk** | Auth/permissions/crypto, billing/core protocols, DB schema migrations, production infra, **CI/workflows, `policies/**`, `.reddragon/toolchain.yaml`, `CODEOWNERS`, `AGENTS.md`, `REVIEW.md`, `skills/verify/**`, `harness/sandbox/**`, `harness/prompt-audit/**`, `Dockerfile*`** | No review-exemption cap; split large PRs where practical | **2** (module owner + security/architecture lead) | **Strictly prohibited** | `staging_auto_prod_dual_confirm` (prod release after Staging smoke check + 2 confirmations; future switch to `manual_staged_canary`) |
 
-> **动态风险升级预算原则**：若 `HOST_AUDIT` 重评后风险等级上调，任务总费用与轮次预算保持不变（不自动扩容），但审批人数与安全门禁立即按更高等级执行。
+> **Dynamic Risk-Upgrade Budget Principle**: If `HOST_AUDIT` upgrades the risk level upon re-evaluation, the task's total cost and round budgets remain unchanged (no automatic expansion), while required approval counts and security gates immediately enforce the higher level.
 
-> **小团队 / 个人仓（`ApproversConfig` `mode: solo`）**：暂无 Org Team 无法凑齐 L2 双人异角色时，支持方案 A（Bot 提交 PR + 维护者 GitHub 原生 Approve）或方案 B（允许 0 审批 + 维护者触发 `workflow_dispatch confirm-l2` 写入不可变 `reddragon/l2-approval` Check Run）。
+> **Small Teams / Solo Repos (`ApproversConfig` `mode: solo`)**: When no Org Team exists to supply two distinct L2 roles, Option A (bot opens PR + maintainer provides native GitHub Approve) or Option B (allow 0 approvals + maintainer triggers `workflow_dispatch confirm-l2` to write an immutable `reddragon/l2-approval` Check Run) is supported.
 
-> **兜底原则**：未匹配任何 `path_rules` 的未知路径一律默认按 **`L1`** 处理；任何 **Bot / Agent 账号的 Approve 永远不计入 `required_human_approvals`**。
+> **Fallback Principle**: Any unknown path not matching `path_rules` defaults to **`L1`**. Approvals from any **Bot / Agent account NEVER count toward `required_human_approvals`**.
 
 ---
 
-## 2. 门禁与双轨评审矩阵
+## 2. Gate & Dual-Track Review Matrix
 
-| 检查项 | L0 | L1 | L2 | 执行主体（权威源） |
+| Check Item | L0 | L1 | L2 | Authoritative Executor |
 | :--- | :---: | :---: | :---: | :--- |
-| 编译 / Lint / 单元测试 | 必选 | 必选 | 必选 | 确定性 CI |
-| 端到端 `verify` 冒烟（主干版本） | 纯文档可跳过 | 必选 | 必选 | 宿主机 / 可信 CI |
-| SAST / SCA / Gitleaks / License | 必选 | 必选 | 必选 | 确定性安全工具 |
-| 双层防作弊校验（见 §3） | 必选 | 必选 | 必选 | 宿主机 / 确定性 CI 脚本 |
-| Diff 触发可靠性检查清单 | 命中即跑 | 命中即跑 | 必选 | 校验 Agent（主干 `reliability-checklist.yaml`） |
-| AI Bug 评审（多路 + 独立复核） | 必选 | 必选 | 必选 | 独立上下文评审 Agent |
-| AI 安全语义评审（**异构厂商模型**） | 跳过 | 必选 | 必选 | 与实际编码模型**不同厂商家族**的模型 |
-| 人工审批（绑定最新 `head_sha`） | 可信作者 0 / 否则 1 | 1 | 2 | Git 平台 Branch Protection + 交互回调 |
+| Build / Lint / Unit Tests | Required | Required | Required | Deterministic CI |
+| End-to-end `verify` smoke check (base-branch version) | Skippable for docs-only | Required | Required | Host / Trusted CI |
+| SAST / SCA / Gitleaks / License | Required | Required | Required | Deterministic security tooling |
+| Dual-layer anti-tamper check (see §3) | Required | Required | Required | Host / Deterministic CI script |
+| Diff-triggered reliability checklist | Run on match | Run on match | Required | Verification agent (base-branch `reliability-checklist.yaml`) |
+| AI Bug Review (multi-pass + independent verifier) | Required | Required | Required | Independent-context review agent |
+| AI Security Semantic Review (**heterogeneous provider model**) | Skip | Required | Required | Model from a **different provider family** than the actual coding model |
+| Human approval (bound to latest `head_sha`) | 0 for trusted author / 1 otherwise | 1 | 2 | Git platform Branch Protection + interactive callback |
 
 ---
 
-## 3. 不可绕过的硬性红线（Anti-Tamper）
+## 3. Non-Bypassable Hard Redlines (Anti-Tamper)
 
-### 3.1 可信策略与规则源
-* CI 与编排器强制从受保护主干（`origin/<base_ref>`）读取 `risk-policy.yaml`、`security-policy.yaml`、`reliability-checklist.yaml`、`AGENTS.md`、`REVIEW.md` 及 `skills/verify/`。
-* 所有被 `REVIEW.md` 中“放宽严格度”的配置（如 Nit 上限、忽略路径），**仅当默认分支开启了 Branch Protection / Ruleset 且启用了新 Commit 作废审批时才生效**。
+### 3.1 Trusted Policy & Rule Origin
+* CI and the orchestrator forcibly load `risk-policy.yaml`, `security-policy.yaml`, `reliability-checklist.yaml`, `AGENTS.md`, `REVIEW.md`, and `skills/verify/` from the protected base branch (`origin/<base_ref>`).
+* Any configuration in `REVIEW.md` that relaxes strictness (such as Nit caps or ignored paths) **takes effect only when the default branch enables Branch Protection / Rulesets and invalidates approvals on new commits**.
 
-### 3.2 双层防作弊校验（修复原方案仅扫新增 `.skip` 的漏洞）
+### 3.2 Dual-Layer Anti-Tamper Checks (Fixing the Legacy Gap of Scanning Added `.skip` Only)
 
-全部基于宿主机 `git diff --no-renames base_sha...head_sha` 与 CI 覆盖率/测试报告比对：
+All checks are based on host `git diff --no-renames base_sha...head_sha` and CI coverage/test-report comparisons:
 
-1. **静态 Diff 检查（同时检查新增行与删除行）**：
-   * 新增跳过/聚焦标记：`.skip(`, `.only(`, `xit(`, `xdescribe(`, `@pytest.mark.skip`, `@unittest.skip`, `[Fact(Skip=`, `[Theory(Skip=`, `t.Skip(`, `#[ignore]`；
-   * 规避检查注释：新增 `@ts-ignore`, `@ts-nocheck`, `eslint-disable`, `# noqa`, `# type: ignore`, `nosec` 且未在 PR 模板提供理由；
-   * **删改断言检测**：在测试文件中检测到已有断言语句（`expect(`, `assert`, `Assert.` 等）净减少，或整个测试文件被删除/清空，立即拦截并标记 `TEST_TAMPERING_DETECTED`。
-2. **动态基线对比（CI 执行结果）**：
-   * **测试总数**：对比主干基线报告，跳过数增加（`skipped_delta > 0`）或执行用例总数下降（`executed_delta < 0`）直接阻断（除非获得人类显式豁免）。
-   * **覆盖率红线**：核心模块行覆盖率/分支覆盖率较基线下降超过 `1.0%` 直接阻断。
-   * **Flaky 测试禁令**：严禁 Agent 通过加 `sleep`、加循环重试或 `skip` 掩盖不稳定测试；找不到根因时必须上报人工或按规范记录原因后移除。
+1. **Static Diff Checks (inspecting both added and deleted lines)**:
+   * Newly added skip/focus markers: `.skip(`, `.only(`, `xit(`, `xdescribe(`, `@pytest.mark.skip`, `@unittest.skip`, `[Fact(Skip=`, `[Theory(Skip=`, `t.Skip(`, `#[ignore]`;
+   * Check-suppression comments: newly added `@ts-ignore`, `@ts-nocheck`, `eslint-disable`, `# noqa`, `# type: ignore`, `nosec` without justification provided in the PR template;
+   * **Assertion deletion/modification detection**: Any net decrease in existing assertion statements (`expect(`, `assert`, `Assert.`, etc.) inside test files, or deletion/emptying of an entire test file, immediately blocks with `TEST_TAMPERING_DETECTED`.
+2. **Dynamic Baseline Comparison (CI Execution Results)**:
+   * **Total test count**: Compared against the base-branch baseline report, any increase in skipped tests (`skipped_delta > 0`) or decrease in executed test count (`executed_delta < 0`) blocks immediately (unless explicitly exempted by a human).
+   * **Coverage redline**: A drop of more than `1.0%` in line or branch coverage for core modules relative to baseline blocks immediately.
+   * **Flaky test ban**: Agents must never mask unstable tests by adding `sleep`, retry loops, or `skip`; when root cause cannot be found, escalate to a human or remove only after documenting the reason per convention.
 
-### 3.3 厂商级异构模型校验与 `model_policy.mode`
-* **分层准入模式（兼容三套 Preset）**：
-  * `strict_id`（`airgapped-enterprise`）：逐模型 ID 精确匹配 `allowed_models`、数据驻留层级与 `zero_data_retention: true`（若开启 `enforce_no_cross_border: true` 则禁止 `global_zdr`）；
-  * `endpoint_and_prefix`（`public-cloud` 默认）：锁定可信出口域名 `allowed_endpoint_hosts`，按 `provider_family_prefixes` 识别厂商家族并强制异构；
-  * `loopback_only`（`local-solo`）：仅放行本机回环端点（`127.0.0.1` / `localhost` / `host.docker.internal`），禁止任何公网外连。
-* **异构规则**：当 `require_heterogeneous_security_review == true` 时，安全评审模型的 `provider_family` **必须不同于** 编码模型的 `provider_family`（仅换同家族不同参数尺寸不视为异构）。有状态模式从网关审计日志取真实模型来源；无法确认时保守拦截并升级人工。
+### 3.3 Provider-Family Heterogeneous Model Check & `model_policy.mode`
+* **Tiered admission modes (compatible with all three presets)**:
+  * `strict_id` (`airgapped-enterprise`): Exact match per model ID against `allowed_models`, data-residency tier, and `zero_data_retention: true` (disallows `global_zdr` when `enforce_no_cross_border: true`);
+  * `endpoint_and_prefix` (`public-cloud` default): Locks trusted egress hosts in `allowed_endpoint_hosts`, identifies provider families via `provider_family_prefixes`, and enforces heterogeneity;
+  * `loopback_only` (`local-solo`): Permits only local loopback endpoints (`127.0.0.1` / `localhost` / `host.docker.internal`) and forbids any public internet egress.
+* **Heterogeneity rule**: When `require_heterogeneous_security_review == true`, the security review model's `provider_family` **must differ from** the coding model's `provider_family` (merely switching model sizes within the same family does not count as heterogeneous). In stateful mode, the real model origin is fetched from gateway audit logs; if it cannot be verified, conservatively block and escalate to a human.
 
-### 3.4 Commit SHA 强绑定与告警豁免权
-* **任何新 Commit 推入 PR**，所有历史 AI 评审结论与人类审批自动失效，必须基于新 `head_sha` 重新评审/审批。
-* Agent 账号**严禁**关闭（Resolve/Dismiss）任何 `Important` 级 Bug 或中高危安全告警线程；确属误报时只能由人类填写豁免理由关闭（写入审计日志）。
+### 3.4 Strong Commit SHA Binding & Alert Dismissal Authority
+* **Whenever a new commit is pushed to a PR**, all prior AI review verdicts and human approvals automatically expire and must be re-run/re-approved against the new `head_sha`.
+* Agent accounts are **strictly prohibited** from resolving or dismissing any `Important`-level bug or medium/high-severity security alert thread. Verified false positives may be dismissed only by a human entering an exemption reason (written to the audit log).
 
 ---
 
-## 4. 新门禁三态上线机制（Observe → Enforce）
+## 4. Three-State Gate Rollout Mechanism (`Observe → Enforce`)
 
-吸取参考文档 4 的经验，每条策略门禁均配置 `mode` 字段：
+Every policy gate defines a `mode` field:
 
-| 模式 | 行为 | 适用阶段 |
+| Mode | Behavior | Applicable Phase |
 | :--- | :--- | :--- |
-| `off` | 不执行 | 临时下线或维护 |
-| `observe` | 正常执行并记录“若开启将拦截哪些 PR/原因”及打标（如 `verify=none`），**不实际阻断合并** | 新门禁上线前 2–4 周、调优误报期 |
-| `enforce` | 严格拦截并触发 `ESCALATION_PROTOCOL` | 误报率验证达标后正式启用 |
+| `off` | Not executed | Temporary disablement or maintenance |
+| `observe` | Executes normally and logs which PRs/reasons would have been blocked plus tags (e.g., `verify=none`), **without actually blocking merges** | First 2–4 weeks before enforcing a new gate; false-positive tuning |
+| `enforce` | Strictly blocks and triggers `ESCALATION_PROTOCOL` | Formal activation once false-positive rate meets targets |
 
-> **Layer 0 不可降级硬不变量**：祖先完整性、受保护路径/禁改路径拦截（Agent 自动分支硬阻断）、Gitleaks 密钥泄漏、审批 `Commit SHA` 强绑定、禁止 `ESCALATED` 流向 `MERGE_QUEUE`/`PROD_DEPLOY` **严禁**通过 `off`/`observe` 或任何 Preset/仓级覆写放行。
-> **放行安全阀**：对非安全类软门禁（如“会话未调用 `verify` 提示”），在 `observe` 或初期试运行阶段若因工具链故障连续阻断 2 次，可由人类通过带说明的 Commit 标签/豁免临时放行并同步提单修复检查器，防止研发完全卡死。
-> **红队验收说明**：冷启动模板默认 `anti_tamper: "observe"`，执行红队拦截验收时须显式切换为 `enforce`。
+> **Layer 0 Non-Downgradable Hard Invariants**: Ancestry integrity, protected/forbidden path blocking (hard block on automated agent branches), Gitleaks secret leaks, strong approval `Commit SHA` binding, and prohibiting `ESCALATED` from transitioning to `MERGE_QUEUE`/`PROD_DEPLOY` **must NEVER** be bypassed via `off`/`observe` or any preset/repo-level override.
+> **Release Safety Valve**: For non-security soft gates (such as a "session did not invoke `verify`" notice), if toolchain faults cause 2 consecutive blocks during `observe` or early trial rollout, a human may temporarily bypass with a documented commit label/exemption while filing a ticket to fix the checker, preventing total delivery stalls.
+> **Red-Team Acceptance Note**: The cold-start template defaults to `anti_tamper: "observe"`; explicitly switch it to `enforce` when running red-team interception acceptance tests.
 
 ---
 
-## 5. `policies/risk-policy.yaml` 参考结构（`schema_version: "2.1"`，产品版本 `v0.1.0`）
+## 5. `policies/risk-policy.yaml` Reference Structure (`schema_version: "2.1"`, Product Version `v0.1.0`)
 
 ```yaml
 schema_version: "2.1"
@@ -114,10 +116,10 @@ trusted_policy_origin:
     - ".github/workflows/**"
     - "Dockerfile*"
 
-# 仅列在此集合（或对应 Git Team）的作者才可走 L0 免审路径
+# Only authors listed in this set (or corresponding Git team) may use the L0 review-exempt lane
 trusted_authors:
   teams: ["reddragon-maintainers"]
-  allow_bots: []  # 严禁将编码 Bot 加入可信审批者
+  allow_bots: []  # Never add coding bots to trusted approvers
 
 defaults:
   infra_retry_limit: 2
@@ -128,11 +130,11 @@ defaults:
   invalidate_approvals_on_new_commit: true
 
 gate_modes:
-  anti_tamper: "observe"           # 验证稳定后切为 enforce
+  anti_tamper: "observe"           # Switch to enforce once verified stable
   reliability_checklist: "observe"
   ai_bug_review: "enforce"
   ai_security_review: "enforce"
-  l0_auto_merge: "off"             # Phase 3 验证通过后再开
+  l0_auto_merge: "off"             # Enable only after Phase 3 verification passes
 
 levels:
   L0:
@@ -142,7 +144,7 @@ levels:
     required_human_approvals: 0
     require_trusted_author: true
     auto_merge: true
-    require_e2e_verify: false      # 纯文档可跳过
+    require_e2e_verify: false      # Skippable for docs-only changes
     require_heterogeneous_security_review: false
     release_strategy: "staging_auto_prod_manual"
   L1:
@@ -189,7 +191,7 @@ path_rules:
     - "harness/adapters/**"
     - "skills/**"
     - "src/**"
-    - "tests/**"       # 修改/删除已有测试最低为 L1；纯新增由引擎特判可降为 L0
+    - "tests/**"       # Modifying/deleting existing tests is at least L1; pure additions may be downgraded to L0 by engine special-case logic
   L0:
     - "doc/**"
     - "docs/**"

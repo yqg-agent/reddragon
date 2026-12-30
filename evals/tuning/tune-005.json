@@ -1,10 +1,12 @@
 {
   "id": "tune-005",
   "kind": "positive",
-  "expected_bug_summary": "外部 HTTP 调用缺少超时控制导致编排状态机永久挂起",
+  "expected_bug_summary": "Outbound HTTP call lacks an explicit timeout and can hang the orchestration state machine indefinitely",
   "expected_file": "src/client/http.ts",
   "expected_keywords": [
     "timeout",
+    "hang",
+    "indefinitely",
     "超时",
     "挂起"
   ],

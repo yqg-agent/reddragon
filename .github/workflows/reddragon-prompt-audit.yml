@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       target_model:
-        description: "当前主力私有化模型标识"
+        description: "Primary target model identifier"
         required: true
         default: "onprem-deepseek-coder"
   pull_request:
@@ -15,11 +15,11 @@ on:
       - "REVIEW.md"
       - "skills/**"
 
-# 顶层零权限，避免 pull_request Job 继承任何写权限
+# Zero top-level permissions to avoid leaking write access to pull_request jobs.
 permissions: {}
 
 jobs:
-  # 双工作区隔离：使用受保护主干的 linter 检查 PR 分支的 AGENTS.md / REVIEW.md（仅同仓 PR，隔离外部 Fork PR）
+  # Dual-workspace isolation: run the protected base-branch linter against PR docs (same-repo PRs only).
   static-lint:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -27,26 +27,26 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: 检出 PR 待审文档区（不可信）
+      - name: Check out untrusted PR docs
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: pr-workspace
           persist-credentials: false
 
-      - name: 检出受保护主干审计脚本区
+      - name: Check out protected base-branch linter
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.base_ref }}
           path: .reddragon-trusted
           persist-credentials: false
 
-      - name: 使用主干审计器检查 PR 指令文档
+      - name: Audit PR instruction docs with base-branch linter
         run: |
           node .reddragon-trusted/harness/prompt-audit/lint-agents.mjs \
             pr-workspace/AGENTS.md \
             pr-workspace/REVIEW.md
 
-  # 仅定时/手动触发时运行静态预算检查，当前尚未自动提交 PR，遵循最小权限原则仅申请只读权限
+  # Scheduled/manual static budget audit with read-only permissions.
   semantic-audit-schedule:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -54,10 +54,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: 检出受保护主干
+      - name: Check out protected base branch
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
 
-      - name: 运行中英文静态预算检查
+      - name: Run bilingual static budget audit
         run: node harness/prompt-audit/lint-agents.mjs AGENTS.md REVIEW.md

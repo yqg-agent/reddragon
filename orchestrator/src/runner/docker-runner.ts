@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { msg } from "../i18n.js";
 import { safeGit } from "../policy/trusted-policy.js";
 import type {
   AgentSandboxRunner,
@@ -23,7 +24,7 @@ import type {
 import { buildSafeLogExcerpt, redactSecrets } from "./redact.js";
 
 export interface DockerRunnerOptions {
-  /** 隔离内部网络（默认 DENY ALL，仅可访问受控正向代理与私有化 LLM 网关） */
+  /** Isolated internal network (DENY ALL by default except controlled proxy and compliant LLM gateway). */
   network: string;
   repoWorktreeDir: string;
   archiveRootDir: string;
@@ -36,14 +37,14 @@ export interface DockerRunnerOptions {
   cpus?: string;
   memory?: string;
   pidsLimit?: number;
-  /** 可选：向宿主机查询当前 LLM 网关真实审计信息的钩子 */
+  /** Optional hook to fetch authoritative LLM gateway audit facts from the host. */
   resolveAuthoritativeFacts?: (
     taskId: string,
     runAttempt: number
   ) => Promise<SandboxExecutionResult["authoritativeFacts"]>;
 }
 
-/** 从受保护主干导出到只读快照目录的文件（保留原始相对目录层级） */
+/** Files exported from the protected base branch into the read-only snapshot directory (preserving relative paths). */
 const TRUSTED_POLICY_FILES = [
   "AGENTS.md",
   "REVIEW.md",
@@ -55,27 +56,27 @@ const TRUSTED_POLICY_FILES = [
   "skills/verify/run.sh",
 ];
 
-/** 需要进行凭据脱敏的文本产物扩展名 */
+/** Text artifact extensions scrubbed for secrets before archiving. */
 const REDACTABLE_EXTS = new Set([".log", ".json", ".txt", ".md", ".xml", ".csv", ".yaml", ".yml"]);
-/** 单个归档文件大小上限（10MB） */
+/** Per-file archive size cap (10 MB). */
 const MAX_ARCHIVE_FILE_BYTES = 10 * 1024 * 1024;
-/** 日志摘要读取上限（256KB） */
+/** Log excerpt read cap (256 KB). */
 const MAX_EXCERPT_FILE_BYTES = 256 * 1024;
-/** stderr 内存滚动缓冲上限：保留前 64KB + 尾 192KB = 256KB */
+/** Rolling stderr buffer cap: first 64 KB + last 192 KB = 256 KB. */
 const MAX_STDERR_HEAD_BYTES = 64 * 1024;
 const MAX_STDERR_TAIL_BYTES = 192 * 1024;
 
-/** 安全读取普通文件（拒绝符号链接并限制最大字节数），供日志摘要复用 */
+/** Safely reads a regular file (rejects symlinks and caps byte size) for log excerpts. */
 export function readRegularFileSafely(filePath: string, maxBytes: number): string | null {
   if (!existsSync(filePath)) return null;
   const stat = lstatSync(filePath);
   if (stat.isSymbolicLink() || !stat.isFile()) return null;
   const buf = readFileSync(filePath);
   if (buf.byteLength <= maxBytes) return buf.toString("utf-8");
-  return `${buf.subarray(0, maxBytes).toString("utf-8")}\n...[文件内容超出 ${maxBytes} 字节上限，已截断]`;
+  return `${buf.subarray(0, maxBytes).toString("utf-8")}\n...[truncated: file exceeded ${maxBytes} bytes]`;
 }
 
-/** 构造有界 stderr 滚动收集器：按字节硬限前 64KB + 尾 192KB = 256KB，防止失控容器打爆宿主机内存 */
+/** Builds a bounded rolling stderr collector (head 64 KB + tail 192 KB) to prevent OOM from runaway containers. */
 export function createBoundedStderrCollector(
   maxHeadBytes = MAX_STDERR_HEAD_BYTES,
   maxTailBytes = MAX_STDERR_TAIL_BYTES
@@ -114,7 +115,7 @@ export function createBoundedStderrCollector(
       if (!truncated) {
         return `${headBuf.toString("utf-8")}${tailBuf.toString("utf-8")}`;
       }
-      return `${headBuf.toString("utf-8")}\n...[stderr 超出 ${maxHeadBytes + maxTailBytes} 字节上限，中间内容已截断]...\n${tailBuf.toString("utf-8")}`;
+      return `${headBuf.toString("utf-8")}\n...[stderr exceeded ${maxHeadBytes + maxTailBytes} bytes; middle content truncated]...\n${tailBuf.toString("utf-8")}`;
     },
     isTruncated: () => truncated,
     getBufferedBytes: () => headBuf.byteLength + tailBuf.byteLength,
@@ -122,11 +123,11 @@ export function createBoundedStderrCollector(
 }
 
 /**
- * 零凭据 Docker 沙箱运行器：
- * 1. 保留目录层级导出受保护主干快照（:ro）；
- * 2. 注入 NO_PROXY 与禁遥测变量，确保数据不出境且不绕过内部网关；
- * 3. 超时后强杀容器并返回标准退出码 30；
- * 4. 清理临时目录前先脱敏归档 artifacts/，供下轮自愈与飞书卡片引用。
+ * Zero-credential Docker sandbox runner:
+ * 1. Exports the protected base-branch policy snapshot (:ro) preserving relative paths;
+ * 2. Injects NO_PROXY and telemetry opt-out variables;
+ * 3. Force-kills timed-out containers and returns exit code 30;
+ * 4. Redacts and archives artifacts before removing the temporary workspace.
  */
 export class DockerSandboxRunner implements AgentSandboxRunner {
   private readonly trustedRef: string;
@@ -170,7 +171,7 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
         task.budgets.max_wall_time_sec * 1000
       );
 
-      // 无论退出码为何值，先脱敏归档产物再清理临时目录；摘要优先读取安全归档后的 verify.log
+      // Archive redacted artifacts before removing temp dirs regardless of exit code.
       const archivedDir = this.archiveArtifacts(task, artifactsDir, stderr);
       const logExcerpt = this.buildExcerpt(archivedDir, stderr);
 
@@ -178,7 +179,12 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
         return {
           exitCode: 30,
           untrustedResult: null,
-          stderr: redactSecrets(`容器执行超过预算时间 (${task.budgets.max_wall_time_sec}s)，已强制终止。\n${stderr}`),
+          stderr: redactSecrets(
+            msg(
+              `Container exceeded wall-time budget (${task.budgets.max_wall_time_sec}s) and was forcefully terminated.\n${stderr}`,
+              `容器执行超过预算时间 (${task.budgets.max_wall_time_sec}s)，已强制终止。\n${stderr}`
+            )
+          ),
           archivedArtifactsDir: archivedDir,
           logExcerpt,
         };
@@ -211,7 +217,7 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     }
   }
 
-  /** 按原始相对目录层级导出受保护主干策略文件，并为 .sh 验证脚本赋予可执行权限 */
+  /** Exports protected-branch policy files preserving paths and marks .sh scripts executable. */
   private exportTrustedPolicySnapshot(policyDir: string): void {
     for (const relPath of TRUSTED_POLICY_FILES) {
       try {
@@ -227,12 +233,12 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
           chmodSync(dest, 0o755);
         }
       } catch {
-        // 可选策略文件允许跳过；若任务配置了 verify_command 但未导出，将由 _common.sh Fail-Closed 拦截
+        // Optional policy files may be absent; missing verify_command scripts fail closed in _common.sh.
       }
     }
   }
 
-  /** 构造受限 Docker 启动参数（纯函数便于单测验证） */
+  /** Builds hardened Docker CLI args (pure helper for unit testing). */
   buildDockerArgs(
     containerName: string,
     adapterName: string,
@@ -244,7 +250,7 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     const uid = this.opts.hostUid ?? process.getuid?.() ?? 1000;
     const gid = this.opts.hostGid ?? process.getgid?.() ?? 1000;
 
-    // Go 的 go test 会在 /tmp 下编译并执行临时二进制，需移除 noexec；其他栈保持默认最小权限
+    // Go test compiles and executes temp binaries under /tmp; drop noexec only for Go sandboxes.
     const needsExecTmp = stack === "go" || image.includes("rd-sandbox-go");
     const tmpMount = needsExecTmp ? "/tmp:rw,nosuid,size=1g" : "/tmp:rw,noexec,nosuid,size=1g";
 
@@ -254,7 +260,7 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
         const host = new URL(this.opts.llmGatewayUrl).hostname;
         if (host) noProxyHosts.add(host);
       } catch {
-        // 忽略非法 URL，保留默认 NO_PROXY 列表
+        // Ignore invalid URL and keep default NO_PROXY list.
       }
     }
 
@@ -270,7 +276,7 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
       "--read-only",
       "--tmpfs",
       tmpMount,
-      // 为只读根文件系统下的 git config --global 与 Agent CLI 缓存提供一次性内存 HOME，容器销毁即清空
+      // Provide disposable in-memory HOME under a read-only rootfs for git config and CLI caches.
       "-e",
       "HOME=/tmp",
       `--cpus=${this.opts.cpus ?? "4"}`,
@@ -279,14 +285,14 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
       `--network=${this.opts.network}`,
       "-e",
       `ADAPTER_NAME=${adapterName}`,
-      // 强制关闭各类 CLI 遥测与非必要外连
+      // Disable CLI telemetry and non-essential outbound traffic.
       "-e",
       "DO_NOT_TRACK=1",
       "-e",
       "DISABLE_TELEMETRY=1",
       "-e",
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-      // 强制内部 LLM 网关（含自定义域名/内网 IP）不经过正向代理
+      // Bypass forward proxy for internal LLM gateway endpoints.
       "-e",
       `NO_PROXY=${Array.from(noProxyHosts).join(",")}`,
       "-v",
@@ -318,7 +324,7 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     return args;
   }
 
-  /** 安全归档沙箱产物：拒绝符号链接越权，并对所有文本日志/JSON 执行凭据脱敏 */
+  /** Archives sandbox artifacts safely: skips symlinks and redacts text/JSON logs. */
   archiveArtifacts(task: TaskInput, artifactsDir: string, stderr: string): string {
     const destDir = join(
       this.opts.archiveRootDir,
@@ -334,7 +340,7 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
 
     const extraWarn =
       skippedSymlinks.length > 0
-        ? `\n[security] 已拦截并跳过沙箱产物中的符号链接: ${skippedSymlinks.join(", ")}`
+        ? `\n[security] Blocked and skipped symlink(s) in sandbox artifacts: ${skippedSymlinks.join(", ")}`
         : "";
     writeFileSync(
       join(destDir, "runner-stderr.log"),
@@ -351,7 +357,7 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
       const destPath = join(destDir, entry);
       const stat = lstatSync(srcPath);
 
-      // 严禁跟随容器内创建的符号链接，防止读取宿主机敏感文件
+      // Never follow symlinks created inside the container to avoid leaking host files.
       if (stat.isSymbolicLink()) {
         skippedSymlinks.push(entry);
         continue;
@@ -390,12 +396,12 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     timeoutMs: number
   ): Promise<{ exitCode: number; stderr: string; timedOut: boolean }> {
     return new Promise((resolve) => {
-      // stdout 置为 ignore，避免未消费管道缓冲区写满（Linux 默认 64KB）导致子进程阻塞死锁
+      // Ignore stdout to prevent pipe-buffer deadlocks (64 KB default on Linux).
       const child = spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
       const stderrCollector = createBoundedStderrCollector();
       let timedOut = false;
 
-      // 持续消费 stderr 流（防止写管道阻塞），但内存累计硬限 256KB（前 64KB + 尾 192KB）
+      // Continuously drain stderr while capping retained memory at 256 KB (head 64 KB + tail 192 KB).
       child.stderr.on("data", (chunk: Buffer) => {
         stderrCollector.append(chunk);
       });

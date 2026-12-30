@@ -1,11 +1,14 @@
 {
   "id": "tune-002",
   "kind": "positive",
-  "expected_bug_summary": "异常升级卡片渲染了批准按钮且回调层未校验可审批状态",
+  "expected_bug_summary": "Escalation card rendered an Approve button and callback handler skipped approvable-state validation",
   "expected_file": "orchestrator/src/hitl/feishu-callback.ts",
   "expected_keywords": [
-    "状态",
     "ESCALATED",
+    "invalid state",
+    "approve button",
+    "state validation",
+    "状态",
     "审批"
   ],
   "source_pr": "synthetic#p0-2"

@@ -8,15 +8,15 @@ import type {
 } from "../types.js";
 
 /**
- * 基于 Node.js 内置 node:sqlite（WAL 模式）的持久化状态存储。
- * 选择零原生依赖的 SQLite，是为了让 MVP 单节点编排器在等待飞书审批数小时或进程重启后无损恢复。
+ * Persistent state store backed by Node.js built-in node:sqlite (WAL mode).
+ * Zero native dependencies allow single-node orchestrators to resume cleanly across restarts.
  */
 export class SqliteStateStore {
   private readonly db: DatabaseSync;
 
   constructor(dbPath: string) {
     this.db = new DatabaseSync(dbPath);
-    // 启用 WAL 模式与外键约束，兼顾读写并发与数据一致性
+    // Enable WAL mode and foreign keys for concurrent reads and consistency.
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
@@ -129,14 +129,14 @@ export class SqliteStateStore {
       );
     `);
 
-    // 兼容历史库：若 path_locks 尚无 expires_at 列，则幂等补齐 TTL 租约字段
+    // Backward compatibility: idempotently add expires_at TTL column on existing databases.
     const lockCols = this.db.prepare("PRAGMA table_info(path_locks)").all() as Array<{ name: string }>;
     if (!lockCols.some((c) => c.name === "expires_at")) {
       this.db.exec("ALTER TABLE path_locks ADD COLUMN expires_at TEXT;");
     }
   }
 
-  /** 新增或更新任务状态快照 */
+  /** Inserts or updates a task state snapshot. */
   upsertTask(record: Omit<TaskRecord, "updated_at">): TaskRecord {
     const updatedAt = new Date().toISOString();
     const stmt = this.db.prepare(`
@@ -179,7 +179,7 @@ export class SqliteStateStore {
     return { ...record, updated_at: updatedAt };
   }
 
-  /** 读取指定任务记录 */
+  /** Reads a task record by ID. */
   getTask(taskId: string): TaskRecord | null {
     const row = this.db
       .prepare("SELECT * FROM tasks WHERE task_id = ?")
@@ -204,9 +204,8 @@ export class SqliteStateStore {
   }
 
   /**
-   * 原子申请模块路径互斥锁，防止两个并行任务同时修改同一目录造成冲突与预算浪费。
-   * 支持 expires_at TTL 租约回收，避免异常崩溃后留下永久僵尸锁。
-   * 返回 { acquired: true } 或冲突的任务 ID 列表。
+   * Atomically acquires path mutex locks to prevent parallel tasks from colliding on the same directories.
+   * Supports expires_at TTL reclamation so crashes cannot leave permanent zombie locks.
    */
   acquirePathLocks(
     repo: string,
@@ -223,7 +222,7 @@ export class SqliteStateStore {
     try {
       const nowMs = Date.now();
       const now = new Date(nowMs).toISOString();
-      // 先回收已过期租约，防止进程硬崩溃后路径锁永久卡死
+      // Reclaim expired leases first to prevent deadlocks after hard crashes.
       this.db
         .prepare("DELETE FROM path_locks WHERE repo = ? AND expires_at IS NOT NULL AND expires_at <= ?")
         .run(repo, now);
@@ -235,7 +234,7 @@ export class SqliteStateStore {
       for (const req of normalized) {
         for (const held of existing) {
           if (held.task_id === taskId) continue;
-          // 检测目录前缀重叠（例如 orchestrator 与 orchestrator/src 或仓库根 "."）
+          // Detect overlapping directory prefixes (e.g. orchestrator vs orchestrator/src or repo root ".").
           if (isPathOverlapping(req, held.path_prefix)) {
             conflicts.push({ path: req, heldBy: held.task_id });
           }
@@ -262,12 +261,12 @@ export class SqliteStateStore {
     }
   }
 
-  /** 释放指定任务持有的全部路径锁 */
+  /** Releases all path locks held by the task. */
   releasePathLocks(taskId: string): void {
     this.db.prepare("DELETE FROM path_locks WHERE task_id = ?").run(taskId);
   }
 
-  /** 记录飞书审批决策（同一 Commit + 阶段 + 审批人仅计一次票） */
+  /** Records an approval decision (deduplicated per commit, stage, and approver). */
   recordApproval(record: ApprovalRecord): boolean {
     const now = new Date().toISOString();
     const res = this.db
@@ -291,7 +290,7 @@ export class SqliteStateStore {
     return Number(res.changes) > 0;
   }
 
-  /** 统计某一 Commit SHA 与阶段下的唯一有效同意票数 */
+  /** Counts distinct APPROVE votes for a commit SHA and stage. */
   countApprovals(taskId: string, headSha: string, stage: string): number {
     const row = this.db
       .prepare(`
@@ -303,7 +302,7 @@ export class SqliteStateStore {
     return Number(row.cnt);
   }
 
-  /** 查询某一 Commit SHA 与阶段下已投同意票的审批人与角色列表（用于 L2 角色隔离校验） */
+  /** Lists approvers and roles that approved a commit SHA and stage (used for L2 role separation). */
   listApprovedRecords(
     taskId: string,
     headSha: string,
@@ -318,7 +317,7 @@ export class SqliteStateStore {
       .all(taskId, headSha, stage) as Array<{ approver_id: string; role: string }>;
   }
 
-  /** 记录人类告警豁免审计信息 */
+  /** Persists a human finding waiver audit record. */
   recordWaiver(record: WaiverRecord): void {
     this.db
       .prepare(`
@@ -340,7 +339,7 @@ export class SqliteStateStore {
       );
   }
 
-  /** 查询指定发布记录状态（供 resumeRelease 防重入校验） */
+  /** Queries a release record (used for resumeRelease idempotency checks). */
   getRelease(releaseId: string): {
     release_id: string;
     task_id: string;
@@ -356,7 +355,7 @@ export class SqliteStateStore {
     );
   }
 
-  /** 保存或更新发布记录 */
+  /** Inserts or updates a release record. */
   upsertRelease(record: ReleaseRecord): void {
     this.db
       .prepare(`
@@ -384,7 +383,7 @@ export class SqliteStateStore {
       );
   }
 
-  /** 记录飞书交互卡片元数据（用于原地刷新卡片状态） */
+  /** Records Feishu interactive card metadata for in-place status updates. */
   upsertFeishuCard(record: FeishuCardRecord): void {
     this.db
       .prepare(`
@@ -405,7 +404,7 @@ export class SqliteStateStore {
       );
   }
 
-  /** 保存或更新仓库级熔断器持久化状态（需人工显式 reset 才能恢复放行） */
+  /** Persists repository circuit-breaker state until an explicit human reset. */
   upsertCircuitBreakerState(state: {
     repo: string;
     allow_new_auto_dispatch: boolean;
@@ -436,7 +435,7 @@ export class SqliteStateStore {
       );
   }
 
-  /** 读取仓库当前持久化的熔断状态 */
+  /** Reads the persisted circuit-breaker state for a repository. */
   getCircuitBreakerState(repo: string): {
     repo: string;
     allow_new_auto_dispatch: boolean;
@@ -459,12 +458,12 @@ export class SqliteStateStore {
     };
   }
 
-  /** 人工完成根因复盘与验证后显式解除熔断 */
+  /** Clears a tripped circuit breaker after human root-cause verification. */
   resetCircuitBreaker(repo: string): void {
     this.db.prepare("DELETE FROM circuit_breakers WHERE repo = ?").run(repo);
   }
 
-  /** 飞书回调事件防重放去重：首次返回 true，重复返回 false */
+  /** Event replay deduplication: returns true on first sight, false on duplicates. */
   markEventProcessed(eventId: string, source: string): boolean {
     const res = this.db
       .prepare(
@@ -474,7 +473,7 @@ export class SqliteStateStore {
     return Number(res.changes) > 0;
   }
 
-  /** 追加不可篡改审计流水 */
+  /** Appends an immutable audit event entry. */
   appendAuditEvent(taskId: string, eventType: string, payload: unknown): void {
     this.db
       .prepare(
@@ -483,7 +482,7 @@ export class SqliteStateStore {
       .run(taskId, eventType, JSON.stringify(payload), new Date().toISOString());
   }
 
-  /** 查询指定任务的审计事件流水 */
+  /** Lists audit events for a task in chronological order. */
   listAuditEvents(taskId: string): Array<{
     event_type: string;
     payload: unknown;
@@ -505,7 +504,7 @@ export class SqliteStateStore {
     }));
   }
 
-  /** 关闭数据库连接 */
+  /** Closes the SQLite database connection. */
   close(): void {
     this.db.close();
   }
