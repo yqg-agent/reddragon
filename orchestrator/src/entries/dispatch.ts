@@ -19,6 +19,11 @@ import {
   CompliantGatewayReviewClient,
   type ModelEndpointRoute,
 } from "../reviewers/gateway-client.js";
+import type { GithubMergeMethod } from "../hitl/github-pr-provider.js";
+import {
+  MergeQueueProcessor,
+  type MergeQueueProcessorOptions,
+} from "../release/merge-queue.js";
 import {
   DockerSandboxRunner,
   type DockerRunnerOptions,
@@ -34,6 +39,16 @@ export interface DispatchConfig {
   archiveRootDir: string;
   adapterName: string;
   task: TaskInput;
+  /** Associated GitHub PR number persisted on the task for downstream MergeQueueProcessor execution. */
+  prNumber?: number | null;
+  /** Optional GitHub merge configuration; when set, MERGE_QUEUE entries immediately trigger MergeQueueProcessor. */
+  githubMerge?: {
+    token: string;
+    repo?: string;
+    mergeMethod?: GithubMergeMethod;
+    fetchFn?: typeof fetch;
+    onMerged?: MergeQueueProcessorOptions["onMerged"];
+  };
   /** Optional injection for local dry-runs or integration tests. */
   runner?: AgentSandboxRunner;
   notifier?: HumanNotifier;
@@ -195,14 +210,35 @@ export async function runDispatch(cfg: DispatchConfig): Promise<RunOutcome> {
         })
       : null;
 
+    const mergeProcessor = cfg.githubMerge
+      ? new MergeQueueProcessor({
+          githubCtx: (taskRepo) => ({
+            repo: cfg.githubMerge!.repo ?? taskRepo,
+            token: cfg.githubMerge!.token,
+            fetchFn: cfg.githubMerge!.fetchFn,
+          }),
+          policy: effectivePolicy,
+          store,
+          notifier,
+          mergeMethod: cfg.githubMerge.mergeMethod,
+          onMerged: cfg.githubMerge.onMerged,
+        })
+      : null;
+
     const orchestrator = new RedDragonOrchestrator({
       repoDir: cfg.repoDir,
       adapterName: cfg.adapterName,
       trustedRef: cfg.trustedRef,
+      prNumber: cfg.prNumber ?? null,
       policy: effectivePolicy,
       store,
       runner,
       notifier,
+      onMergeQueueEntered: mergeProcessor
+        ? async (taskId) => {
+            await mergeProcessor.processTask(taskId);
+          }
+        : undefined,
       runDualReview: reviewEngine
         ? async ({
             baseSha,
@@ -397,6 +433,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const hasRealGateway =
     !dryRun && Boolean(gatewayBaseUrl || process.env.LLM_API_KEY || Object.keys(configRoutes).length > 0);
 
+  const prNumberRaw = parseArg("--pr-number");
+  const prNumber = prNumberRaw ? Number(prNumberRaw) : undefined;
+  const mergeToken = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+  const enableAutoMerge = process.argv.includes("--auto-merge");
+
   runDispatch({
     repoDir,
     trustedRef,
@@ -405,6 +446,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       parseArg("--archive-dir") ?? join(sourceRepoDir, ".reddragon-local", "artifacts"),
     adapterName: parseArg("--adapter") ?? "claude-code",
     dockerNetwork: parseArg("--network") ?? process.env.REDDRAGON_DOCKER_NETWORK ?? repoConfig?.sandbox?.network,
+    prNumber: Number.isFinite(prNumber) ? prNumber : null,
+    githubMerge:
+      enableAutoMerge && mergeToken
+        ? {
+            token: mergeToken,
+            repo: parseArg("--repo-name") ?? process.env.REDDRAGON_REPO_NAME ?? inferRepoName(sourceRepoDir),
+          }
+        : undefined,
     task,
     dryRun,
     gateway: hasRealGateway
