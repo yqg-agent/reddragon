@@ -12,10 +12,10 @@
 
 ```bash
 # 1. 初始化任意业务仓库（自动探测技术栈并生成 .reddragon/、policies/、20 行接入工作流）
-npx @yqg-agent/reddragon init --preset public-cloud
+npx https://github.com/yqg-agent/reddragon/releases/download/v0.1.0/yqg-agent-reddragon-0.1.0.tgz init --preset public-cloud
 
 # 2. 环境自检（Git / Node / Docker / Gitleaks / Semgrep / 离线基线规则完整性）
-npx @yqg-agent/reddragon doctor
+npx https://github.com/yqg-agent/reddragon/releases/download/v0.1.0/yqg-agent-reddragon-0.1.0.tgz doctor
 ```
 
 * 业务仓接入工作流仅调用受控 `.github/workflows/reusable-gate.yml`（三区物理隔离：不可变门禁镜像 `:ro` 挂主干策略与 PR 数据，严禁在持有 `LLM_API_KEY` 的 Job 内执行目标仓任何构建/测试脚本）。
@@ -66,7 +66,7 @@ cd orchestrator && npx tsx src/entries/dispatch.ts --repo-dir "$(cd .. && pwd)" 
 * [x] 使用仓库所有者 `@yqg-agent` 为 `main` 开启 Branch Protection（PR 1 人审批 + 作废旧审批 + CODEOWNERS + 必选 `pr-gate` 检查 + 禁强推/删除）
 * [x] 在 CI 推送 `Dockerfile.gate` 至 `ghcr.io/yqg-agent/reddragon-gate`（Public，多架构 `linux/amd64, linux/arm64` `0.1.0-rc.3`，已附 SLSA Provenance）并锁定不可变摘要 `@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b`
 * [x] 干净测试仓（`Yqghlx/reddragon-e2e-smoke` + Fork `yqg-agent/reddragon-e2e-smoke`）4 场景端到端联调全绿（同仓 PR / 滞后外部 Fork PR / 只读 Token 403 降级 / 独立 `reusable-confirm-l2.yml`）
-* [ ] 发布 `@yqg-agent/reddragon@0.1.0`（建议先发 `0.1.0-rc.1` 在干净测试仓验证同仓 / Fork / Dependabot / Solo 4 个场景）
+* [ ] 通过 GitHub Releases 发布 `v0.1.0`（`release-github.yml` 产物 `.tgz` + `SHA256SUMS` + SLSA 证明）及 `release-gate-image.yml`（npmjs.com 发包已改为按需手动触发 `release-npm.yml`）
 * [ ] 在独立公开 Demo 仓录制 60 秒拦截-自愈-异构评审-审批闭环 GIF 并嵌入本 README
 
 ## 协议与安全
