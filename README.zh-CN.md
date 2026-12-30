@@ -26,7 +26,7 @@ npx @yqg-agent/reddragon doctor
 
 * `doc/design/REDDRAGON_DESIGN.md`（中文辅助：[REDDRAGON_DESIGN.zh-CN.md](./doc/design/REDDRAGON_DESIGN.zh-CN.md)）— 总体架构设计（5 层解耦、信任边界、持久化状态机与路线图）
 * `doc/specs/` — 六份工程契约规范（英文为主，均附 `*.zh-CN.md` 中文副本）：`HARNESS_SPEC`、`RISK_POLICY`、`SECURITY_GATE`、`ESCALATION_PROTOCOL`、`RELEASE_PLAYBOOK`、`METRICS_GUARDRAILS`
-* `doc/references/` — 4 篇参考资料的原文外链与要点提炼（英文为主，附中文导读）
+* `doc/references/`（[README.zh-CN.md](./doc/references/README.zh-CN.md)）— 15 条跨厂商工程参考与开放标准索引及 5 个延伸追踪源（英文为主，附中文镜像）
 * `presets/` — 三套环境预设基线（`public-cloud.yaml`、`local-solo.yaml`、`airgapped-enterprise.yaml`）
 * `policies/` — 机器可读策略配置（`risk-policy.yaml`、`security-policy.yaml`、`reliability-checklist.yaml`、`semgrep/baseline.yml` 离线规则集）
 * `harness/` — 沙箱镜像（含不可变门禁镜像 `Dockerfile.gate`）、多 Agent 适配器（`adapters/`）、中英文指令静态检查（`prompt-audit/`）
