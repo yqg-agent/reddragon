@@ -135,6 +135,69 @@ export function parseSemgrepReport(
   });
 }
 
+/** Parses an optional OSV-Scanner JSON report against securityPolicy.scanner_mapping.osv_scanner. */
+export function parseOsvReport(
+  reportPath: string | undefined,
+  securityPolicy: SecurityPolicyConfig
+): ReviewFinding[] {
+  if (!reportPath || !existsSync(reportPath)) return [];
+  const raw = readFileSync(reportPath, "utf-8").trim();
+  if (!raw) return [];
+  const parsed = JSON.parse(raw) as {
+    results?: Array<{
+      source?: { path?: string };
+      packages?: Array<{
+        package?: { name?: string; version?: string };
+        vulnerabilities?: Array<{
+          id?: string;
+          summary?: string;
+          database_specific?: { severity?: string };
+          severity?: Array<{ score?: string }>;
+        }>;
+      }>;
+    }>;
+  };
+  const minCvss = securityPolicy.scanner_mapping.osv_scanner.min_blocking_cvss;
+  const out: ReviewFinding[] = [];
+  for (const res of parsed.results ?? []) {
+    const file = res.source?.path ?? "unknown";
+    for (const pkg of res.packages ?? []) {
+      const pkgName = pkg.package?.name ?? "unknown";
+      const pkgVer = pkg.package?.version ?? "";
+      for (const vuln of pkg.vulnerabilities ?? []) {
+        const id = vuln.id ?? "OSV-UNKNOWN";
+        const dbSev = (vuln.database_specific?.severity ?? "").toUpperCase();
+        const numericScore = (vuln.severity ?? [])
+          .map((s) => Number.parseFloat(s.score ?? ""))
+          .find((n) => Number.isFinite(n));
+        const severity: ReviewFinding["severity"] =
+          (numericScore !== undefined && numericScore >= minCvss) ||
+          dbSev === "CRITICAL" ||
+          dbSev === "HIGH"
+            ? "Important"
+            : "Nit";
+        out.push({
+          fingerprint: hashFingerprint("osv", id, file, pkgName),
+          track: "SECURITY_TOOL",
+          severity,
+          file,
+          line: 1,
+          title: msg(
+            `OSV dependency advisory (${id}) in ${pkgName}${pkgVer ? `@${pkgVer}` : ""}`,
+            `OSV 依赖漏洞 (${id})：${pkgName}${pkgVer ? `@${pkgVer}` : ""}`
+          ),
+          evidence: vuln.summary ?? "",
+          suggestion: msg(
+            "Upgrade the affected dependency to a patched release.",
+            "请将受影响依赖升级至已修复版本。"
+          ),
+        });
+      }
+    }
+  }
+  return out;
+}
+
 export interface CiGateInput {
   /** Untrusted PR workspace (read strictly as data). */
   prRepoDir: string;
@@ -152,6 +215,9 @@ export interface CiGateInput {
   isFork?: boolean;
   gitleaksReportPath?: string;
   semgrepReportPath?: string;
+  /** Optional OSV-Scanner JSON report (reported as observe warnings unless osvMode === "enforce"). */
+  osvReportPath?: string;
+  osvMode?: "observe" | "enforce";
   /** Optional fingerprints already surfaced in earlier PR comments for deduplicated summaries. */
   previousFingerprints?: string[];
   /** Optional injected dual-review engine (enabled automatically when gateway credentials exist). */
@@ -224,7 +290,18 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
 
   const gitleaksFindings = parseGitleaksReport(input.gitleaksReportPath, securityPolicy);
   const semgrepFindings = parseSemgrepReport(input.semgrepReportPath, riskLevel, securityPolicy);
-  const allSec = [...gitleaksFindings, ...semgrepFindings];
+  const osvFindings = parseOsvReport(input.osvReportPath, securityPolicy);
+  const osvMode = input.osvMode ?? "observe";
+  const allSec =
+    osvMode === "enforce"
+      ? [...gitleaksFindings, ...semgrepFindings, ...osvFindings]
+      : [...gitleaksFindings, ...semgrepFindings];
+  const observedOsvWarnings =
+    osvMode === "observe"
+      ? osvFindings
+          .filter((f) => f.severity === "Important")
+          .map((f) => `[OSV observe] [${f.file}] ${f.title}`)
+      : [];
   const blockingSecurityFindings = allSec.filter((f) => f.severity === "Important");
 
   const filesSig = computeFilesSig(postCheck.changedFiles.map((f) => f.path));
@@ -324,11 +401,12 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
       ...postCheck.details.map((d) => `- ${d}`)
     );
   }
-  if (postCheck.observedViolations.length > 0) {
+  const mergedObservedViolations = [...postCheck.observedViolations, ...observedOsvWarnings];
+  if (mergedObservedViolations.length > 0) {
     summaryLines.push(
       "",
       msg("**Observe-Mode Warnings (non-blocking)**:", "**Observe 模式告警（暂不阻断）**："),
-      ...postCheck.observedViolations.map((d) => `- ${d}`)
+      ...mergedObservedViolations.map((d) => `- ${d}`)
     );
   }
   if (blockingSecurityFindings.length > 0) {
@@ -375,7 +453,7 @@ export async function runCiGate(input: CiGateInput): Promise<CiGateResult> {
     protectedPathsTouched: postCheck.protectedPathsTouched,
     blockingSecurityFindings,
     blockingReviewFindings,
-    observedViolations: postCheck.observedViolations,
+    observedViolations: mergedObservedViolations,
     summaryMarkdown,
   };
 }

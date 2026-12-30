@@ -160,7 +160,8 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
       toolchain.image,
       ioDir,
       policyDir,
-      toolchain.stack
+      toolchain.stack,
+      task.task_id
     );
 
     try {
@@ -245,10 +246,12 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
     image: string,
     ioDir: string,
     policyDir: string,
-    stack?: ToolchainProfile["stack"]
+    stack?: ToolchainProfile["stack"],
+    taskId?: string
   ): string[] {
     const uid = this.opts.hostUid ?? process.getuid?.() ?? 1000;
     const gid = this.opts.hostGid ?? process.getgid?.() ?? 1000;
+    const safeTaskLabel = (taskId ?? containerName).replace(/[^a-zA-Z0-9._-]/g, "");
 
     // Go test compiles and executes temp binaries under /tmp; drop noexec only for Go sandboxes.
     const needsExecTmp = stack === "go" || image.includes("rd-sandbox-go");
@@ -269,6 +272,10 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
       "--rm",
       "--name",
       containerName,
+      "--label",
+      "reddragon.managed=true",
+      "--label",
+      `reddragon.task_id=${safeTaskLabel}`,
       "--user",
       `${uid}:${gid}`,
       "--cap-drop=ALL",
@@ -431,4 +438,43 @@ export class DockerSandboxRunner implements AgentSandboxRunner {
       child.on("error", (err) => finish(40, err.message));
     });
   }
+}
+
+/**
+ * Finds and forcefully removes orphaned sandbox containers tagged with reddragon.managed=true.
+ * Uses explicit timeouts so unresponsive Docker daemons cannot hang doctor --gc.
+ */
+export function gcOrphanContainers(
+  execFn: (cmd: string, args: string[], opts: { encoding: "utf-8"; timeout: number }) => string = (
+    cmd,
+    args,
+    opts
+  ) => execFileSync(cmd, args, { ...opts, stdio: ["ignore", "pipe", "pipe"] })
+): { removed: string[]; errors: string[] } {
+  const removed: string[] = [];
+  const errors: string[] = [];
+  let rawIds = "";
+  try {
+    rawIds = execFn("docker", ["ps", "-aq", "--filter", "label=reddragon.managed=true"], {
+      encoding: "utf-8",
+      timeout: 15_000,
+    });
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : String(err));
+    return { removed, errors };
+  }
+
+  const ids = rawIds
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const id of ids) {
+    try {
+      execFn("docker", ["rm", "-f", id], { encoding: "utf-8", timeout: 15_000 });
+      removed.push(id);
+    } catch (err) {
+      errors.push(`${id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { removed, errors };
 }

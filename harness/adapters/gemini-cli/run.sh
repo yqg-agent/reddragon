@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# Gemini CLI adapter (experimental: lacks gateway env mapping and native turn/budget flag passthrough).
+# Gemini CLI adapter (maps gateway env vars; hard turn/cost caps enforced by host proxy/state machine).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../_common.sh
 source "${SCRIPT_DIR}/../_common.sh"
 
 rd_init_env
+if [[ -n "${LLM_GATEWAY_URL:-}" && -z "${GOOGLE_GEMINI_BASE_URL:-}" ]]; then
+  export GOOGLE_GEMINI_BASE_URL="$LLM_GATEWAY_URL"
+fi
+if [[ -n "${LLM_TASK_TOKEN:-}" && -z "${GEMINI_API_KEY:-}" ]]; then
+  export GEMINI_API_KEY="$LLM_TASK_TOKEN"
+fi
+if [[ -n "${LLM_MODEL_NAME:-}" && -z "${GEMINI_MODEL:-}" ]]; then
+  export GEMINI_MODEL="$LLM_MODEL_NAME"
+fi
 AGENT_RAW="${RD_ARTIFACTS_DIR}/agent_raw.json"
 AGENT_ERR="${RD_ARTIFACTS_DIR}/agent_stderr.log"
 
