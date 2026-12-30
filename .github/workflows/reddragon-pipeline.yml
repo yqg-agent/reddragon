@@ -10,10 +10,8 @@ on:
 permissions: {}
 
 jobs:
-  # Job 1: PR three-zone isolated gate via the reusable immutable container workflow.
-  # Keeps reddragon-pipeline.yml dogfooding reusable-gate.yml with zero host-runner pip installs.
-  # Check name becomes `pr-gate / gate` after switching to a reusable workflow.
-  pr-gate:
+  # Job 1a: PR three-zone isolated gate via the reusable immutable container workflow.
+  pr-gate-container:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read
@@ -26,6 +24,26 @@ jobs:
       # Temporary 0.1.0-rc.2 single-arch digest; replaced with multi-arch v0.1.0 digest in PR-3.
       gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:f5ae39f997d23b88dd8f50d81c9296cd2a8439971f28cc950ac66f385bfe8774"
     secrets: inherit
+
+  # Job 1b: Stable zero-permission required check facade matching existing Ruleset name `pr-gate`.
+  # Strictly requires `success` (rejects skipped, cancelled, or failed container runs).
+  pr-gate:
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [pr-gate-container]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Enforce pr-gate-container succeeded
+        env:
+          GATE_RESULT: ${{ needs.pr-gate-container.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$GATE_RESULT" != "success" ]]; then
+            echo "::error::pr-gate-container finished with status '${GATE_RESULT}'; blocking PR."
+            exit 1
+          fi
+          echo "pr-gate-container succeeded."
 
   # Job 2: Fork PR safe downgrade (never inject secrets or call internal gateways).
   fork-pr-notice:
