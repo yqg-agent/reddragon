@@ -5,6 +5,7 @@ import type {
   ReleaseRecord,
   TaskRecord,
   WaiverRecord,
+  WorkflowState,
 } from "../types.js";
 
 /**
@@ -185,22 +186,21 @@ export class SqliteStateStore {
       .prepare("SELECT * FROM tasks WHERE task_id = ?")
       .get(taskId) as Record<string, unknown> | undefined;
     if (!row) return null;
-    return {
-      task_id: String(row.task_id),
-      repo: String(row.repo),
-      pr_number: row.pr_number === null ? null : Number(row.pr_number),
-      state: String(row.state) as TaskRecord["state"],
-      risk_level: String(row.risk_level) as TaskRecord["risk_level"],
-      trusted_author: Number(row.trusted_author) === 1,
-      base_sha: String(row.base_sha),
-      head_sha: String(row.head_sha),
-      infra_retries: Number(row.infra_retries),
-      local_fix_rounds: Number(row.local_fix_rounds),
-      review_fix_rounds: Number(row.review_fix_rounds),
-      actual_cost_usd: Number(row.actual_cost_usd),
-      locked_paths: JSON.parse(String(row.locked_paths_json)) as string[],
-      updated_at: String(row.updated_at),
-    };
+    return mapTaskRow(row);
+  }
+
+  /** Lists tasks in the given workflow state in FIFO (oldest-updated-first) order. */
+  listTasksByState(state: WorkflowState, repo?: string): TaskRecord[] {
+    const rows = (
+      repo
+        ? this.db
+            .prepare("SELECT * FROM tasks WHERE state = ? AND repo = ? ORDER BY updated_at ASC")
+            .all(state, repo)
+        : this.db
+            .prepare("SELECT * FROM tasks WHERE state = ? ORDER BY updated_at ASC")
+            .all(state)
+    ) as Array<Record<string, unknown>>;
+    return rows.map(mapTaskRow);
   }
 
   /**
@@ -508,6 +508,25 @@ export class SqliteStateStore {
   close(): void {
     this.db.close();
   }
+}
+
+function mapTaskRow(row: Record<string, unknown>): TaskRecord {
+  return {
+    task_id: String(row.task_id),
+    repo: String(row.repo),
+    pr_number: row.pr_number === null ? null : Number(row.pr_number),
+    state: String(row.state) as TaskRecord["state"],
+    risk_level: String(row.risk_level) as TaskRecord["risk_level"],
+    trusted_author: Number(row.trusted_author) === 1,
+    base_sha: String(row.base_sha),
+    head_sha: String(row.head_sha),
+    infra_retries: Number(row.infra_retries),
+    local_fix_rounds: Number(row.local_fix_rounds),
+    review_fix_rounds: Number(row.review_fix_rounds),
+    actual_cost_usd: Number(row.actual_cost_usd),
+    locked_paths: JSON.parse(String(row.locked_paths_json)) as string[],
+    updated_at: String(row.updated_at),
+  };
 }
 
 function isPathOverlapping(a: string, b: string): boolean {

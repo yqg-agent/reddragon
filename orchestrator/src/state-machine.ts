@@ -30,12 +30,16 @@ export interface OrchestratorContext {
   repoDir: string;
   adapterName: string;
   trustedRef?: string;
+  /** Associated GitHub PR number persisted on the task for downstream MergeQueueProcessor execution. */
+  prNumber?: number | null;
   policy: RiskPolicyConfig;
   store: SqliteStateStore;
   runner: AgentSandboxRunner;
   notifier: HumanNotifier;
   /** Optional sleep function for testing exponential backoff deterministically. */
   sleepFn?: (ms: number) => Promise<void>;
+  /** Optional hook invoked immediately after a task enters MERGE_QUEUE (e.g. L0 auto-merge). */
+  onMergeQueueEntered?: (taskId: string, headSha: string) => Promise<void>;
   /** Optional dual-track review hook. */
   runDualReview?: (params: {
     baseSha: string;
@@ -102,7 +106,7 @@ export class RedDragonOrchestrator {
       this.ctx.store.upsertTask({
         task_id: task.task_id,
         repo: task.repo.name,
-        pr_number: null,
+        pr_number: this.ctx.prNumber ?? null,
         state,
         risk_level: currentRisk,
         trusted_author: task.initiator.trusted_author,
@@ -480,8 +484,12 @@ export class RedDragonOrchestrator {
             headSha: currentHeadSha,
             riskLevel: currentRisk,
           });
+          if (this.ctx.onMergeQueueEntered) {
+            await this.ctx.onMergeQueueEntered(task.task_id, currentHeadSha);
+          }
+          const latestState = this.ctx.store.getTask(task.task_id)?.state ?? "MERGE_QUEUE";
           return {
-            finalState: "MERGE_QUEUE",
+            finalState: latestState,
             headSha: currentHeadSha,
             riskLevel: currentRisk,
             infraRetriesUsed: infraRetries,
@@ -535,7 +543,7 @@ export class RedDragonOrchestrator {
     this.ctx.store.upsertTask({
       task_id: params.task.task_id,
       repo: params.task.repo.name,
-      pr_number: null,
+      pr_number: this.ctx.prNumber ?? null,
       state: params.state,
       risk_level: params.riskLevel,
       trusted_author: params.task.initiator.trusted_author,

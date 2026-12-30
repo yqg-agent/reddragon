@@ -235,4 +235,83 @@ describe("dispatch end-to-end orchestration", () => {
     assert.equal(remotes, "");
     assert.equal(git(cloneDir, ["rev-parse", "--abbrev-ref", "HEAD"]), "agent/iso-1");
   });
+
+  it("wires prNumber and githubMerge so an L0 enforce task merges straight into STAGING_DEPLOY", async () => {
+    // Enable l0_auto_merge in this isolated temporary test repo only.
+    const riskPath = join(repoDir, "policies/risk-policy.yaml");
+    const updatedRisk = readFileSync(riskPath, "utf-8").replace(
+      'l0_auto_merge: "off"',
+      'l0_auto_merge: "enforce"'
+    );
+    commitFile(repoDir, "policies/risk-policy.yaml", updatedRisk, "enable l0 auto merge in test repo");
+    const l0BaseSha = commitFile(repoDir, "doc/guide.md", "# Guide\n", "add doc");
+    const mergeSha = "d".repeat(40);
+    let mergeCalledWithSha: string | null = null;
+    const dbPath = join(stateDir, "auto-merge.db");
+
+    const outcome = await runDispatch({
+      repoDir,
+      trustedRef: "main",
+      dbPath,
+      archiveRootDir: join(stateDir, "artifacts"),
+      adapterName: "claude-code",
+      prNumber: 123,
+      githubMerge: {
+        token: "tok",
+        repo: "yqg-agent/reddragon",
+        fetchFn: async (_url, init) => {
+          if (init?.method === "PUT") {
+            const body = JSON.parse(String(init.body)) as { sha?: string };
+            mergeCalledWithSha = body.sha ?? null;
+            return new Response(JSON.stringify({ merged: true, sha: mergeSha }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              number: 123,
+              state: "open",
+              merged: false,
+              draft: false,
+              mergeable: true,
+              head: { sha: l0BaseSha },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        },
+      },
+      task: {
+        schema_version: "2.0",
+        task_id: "RD-L0-MERGE",
+        run_attempt: 1,
+        mode: "IMPLEMENT",
+        initiator: { user_id: "alice", trusted_author: true, source: "cli", source_ref: "test" },
+        repo: {
+          name: "yqg-agent/reddragon",
+          base_branch: "main",
+          base_sha: git(repoDir, ["rev-parse", "HEAD~1"]),
+          work_branch: "agent/l0-merge",
+        },
+        estimated_risk_level: "L0",
+        objective: "Update guide doc",
+        acceptance_criteria: [],
+        feedback_context: { stage: null, previous_diff_base_sha: null, items: [], log_excerpt_path: null },
+        constraints: { allowed_paths: ["doc"], forbidden_paths: [], verify_command: "" },
+        budgets: { max_wall_time_sec: 300, max_turns: 10, max_cost_usd: 2.0 },
+      },
+      dryRun: true,
+      notifier: { sendEscalationCard: async () => {} },
+      llmClient: { completeJson: async <T>() => ({ findings: [] }) as T },
+      models: {
+        defaultCodingModelId: "glm-5.3-flash",
+        bugScannerModelId: "glm-5.3-flash",
+        voterModelId: "glm-5.3-flash",
+        securityReviewerModelId: "qwen4-free",
+      },
+    });
+
+    assert.equal(outcome.finalState, "STAGING_DEPLOY");
+    assert.equal(mergeCalledWithSha, l0BaseSha);
+  });
 });
