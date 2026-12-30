@@ -21,8 +21,8 @@ jobs:
     uses: ./.github/workflows/reusable-gate.yml
     with:
       preset: "public-cloud"
-      # Multi-arch 0.1.0-rc.3 manifest list digest (linux/amd64, linux/arm64, SLSA attested).
-      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b"
+      # Multi-arch v0.1.0 manifest list digest (linux/amd64, linux/arm64, SLSA attested).
+      gate_image: "ghcr.io/yqg-agent/reddragon-gate@sha256:a506e6de6c4bb7f5947a10c99b2dd0c929b3a6352951ab418d6a512af15da7e1"
     secrets: inherit
 
   # Job 1b: Stable zero-permission required check facade matching existing Ruleset name `pr-gate`.

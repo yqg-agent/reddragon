@@ -64,9 +64,9 @@ cd orchestrator && npx tsx src/entries/dispatch.ts --repo-dir "$(cd .. && pwd)" 
 ## `v0.1.0` 正式发版与外部接入待办
 
 * [x] 使用仓库所有者 `@yqg-agent` 为 `main` 开启 Branch Protection（PR 1 人审批 + 作废旧审批 + CODEOWNERS + 必选 `pr-gate` 检查 + 禁强推/删除）
-* [x] 在 CI 推送 `Dockerfile.gate` 至 `ghcr.io/yqg-agent/reddragon-gate`（Public，多架构 `linux/amd64, linux/arm64` `0.1.0-rc.3`，已附 SLSA Provenance）并锁定不可变摘要 `@sha256:08954a2c8a6a25eeb444721a7013bf35ff49825de396a460d8dd679fe80fdf4b`
+* [x] 在 CI 推送 `Dockerfile.gate` 至 `ghcr.io/yqg-agent/reddragon-gate`（Public，多架构 `linux/amd64, linux/arm64` `v0.1.0`，已附 SLSA Provenance）并锁定不可变摘要 `@sha256:a506e6de6c4bb7f5947a10c99b2dd0c929b3a6352951ab418d6a512af15da7e1`
 * [x] 干净测试仓（`Yqghlx/reddragon-e2e-smoke` + Fork `yqg-agent/reddragon-e2e-smoke`）4 场景端到端联调全绿（同仓 PR / 滞后外部 Fork PR / 只读 Token 403 降级 / 独立 `reusable-confirm-l2.yml`）
-* [ ] 通过 GitHub Releases 发布 `v0.1.0`（`release-github.yml` 产物 `.tgz` + `SHA256SUMS` + SLSA 证明）及 `release-gate-image.yml`（npmjs.com 发包已改为按需手动触发 `release-npm.yml`）
+* [x] 已通过 [GitHub Releases](https://github.com/yqg-agent/reddragon/releases/tag/v0.1.0) 正式发布 `v0.1.0`（`release-github.yml` 产物 `.tgz` + `SHA256SUMS` + SLSA 证明）及 `release-gate-image.yml`（npmjs.com 发包已改为按需手动触发 `release-npm.yml`）
 * [ ] 在独立公开 Demo 仓录制 60 秒拦截-自愈-异构评审-审批闭环 GIF 并嵌入本 README
 
 ## 协议与安全
