@@ -1,6 +1,7 @@
 # RedDragon immutable gate image (Zone 1): minimal two-stage read-only build
 # Example: docker build -f harness/sandbox/Dockerfile.gate -t reddragon-gate:local .
-ARG NODE_BASE_IMAGE=node:22-slim
+# Pinned to verified multi-arch node:22-slim manifest list digest (2026-12-19).
+ARG NODE_BASE_IMAGE=node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 
 FROM ${NODE_BASE_IMAGE} AS builder
 WORKDIR /src

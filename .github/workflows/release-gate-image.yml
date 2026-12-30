@@ -17,24 +17,32 @@ permissions: {}
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - name: 1. Check out protected source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - name: 2. Log in to GHCR (native GITHUB_TOKEN, no long-lived PAT)
+      - name: 2. Set up QEMU for multi-arch builds
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: 3. Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: 4. Log in to GHCR (native GITHUB_TOKEN, no long-lived PAT)
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 3. Compute image tags (lowercased owner)
+      - name: 5. Compute image tags (lowercased owner)
         id: meta
         env:
           OWNER: ${{ github.repository_owner }}
@@ -50,29 +58,41 @@ jobs:
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
 
-      - name: 4. Build and push immutable gate image (verifies Gitleaks 8.24.2 SHA-256)
+      - name: 6. Build and push multi-arch immutable gate image (verifies Gitleaks 8.24.2 SHA-256)
         id: push
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: harness/sandbox/Dockerfile.gate
+          platforms: linux/amd64,linux/arm64
           push: true
+          provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             GITLEAKS_VERSION=8.24.2
-            GITLEAKS_SHA256=fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e
+            GITLEAKS_SHA256_X64=fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e
+            GITLEAKS_SHA256_ARM64=574a6d52573c61173add7ddb5e3cc68c0e82cb0735818a1eeb9a0a2de1643fbc
             SEMGREP_VERSION=1.106.0
 
-      - name: 5. Print immutable image digest to Step Summary
+      - name: 7. Attest SLSA build provenance for the multi-arch image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.meta.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: 8. Print immutable multi-arch image digest to Step Summary
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           set -euo pipefail
           {
-            echo "### RedDragon Gate Image Published"
+            echo "### RedDragon Multi-Arch Gate Image Published"
             echo ""
-            echo "Pin the following immutable digest in onboarding docs and \`reusable-gate.yml\` caller examples:"
+            echo "Platforms: \`linux/amd64\`, \`linux/arm64\` (attested with SLSA build provenance)"
+            echo ""
+            echo "Pin the following immutable manifest list digest in \`reddragon-pipeline.yml\`, \`cli.ts\`, and onboarding docs:"
             echo ""
             echo "\`\`\`text"
             echo "${IMAGE}@${DIGEST}"
