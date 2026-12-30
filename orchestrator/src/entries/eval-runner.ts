@@ -1,3 +1,4 @@
+import { msg } from "../i18n.js";
 import type { ReviewFinding } from "../reviewers/dual-review.js";
 
 export interface EvalCase {
@@ -11,11 +12,11 @@ export interface EvalCase {
 
 export interface EvalCaseStageOutputs {
   caseId: string;
-  /** 并发扫描器原始发现（投票前） */
+  /** Raw findings from concurrent scanners before voting. */
   rawFindings: ReviewFinding[];
-  /** Voter 独立复核后保留的发现 */
+  /** Findings retained after independent Voter verification. */
   postVoterFindings: ReviewFinding[];
-  /** 最终输出（经严重度映射与 Nit 裁剪后）的阻断发现 */
+  /** Final blocking findings after severity mapping and Nit trimming. */
   finalFindings: ReviewFinding[];
 }
 
@@ -26,15 +27,15 @@ export interface EvalMetricsReport {
   postVoterRecall: number;
   finalRecall: number;
   falsePositiveRate: number;
-  /** 投票降噪环节误杀的真 Bug 案例 ID（用于监控 Voter 过度过滤） */
+  /** Positive case IDs dropped during voting (tracks over-aggressive filtering). */
   droppedByVoterCases: string[];
-  /** 误报的干净 PR 案例 ID */
+  /** Clean negative PR case IDs flagged as false positives. */
   falsePositiveCases: string[];
 }
 
 /**
- * 分阶段评估评审器质量（对应参考文档 4：分开统计 raw / post-voter / final 召回率）：
- * 防止把全流程压成一个总分，掩盖 Voter 误杀已发现真 Bug 的问题。
+ * Evaluates reviewer quality by stage (separating raw / post-voter / final recall)
+ * so a single aggregate score never hides Voter drops of real bugs.
  */
 export function scoreEvalSuite(
   cases: EvalCase[],
@@ -87,8 +88,8 @@ export function scoreEvalSuite(
 }
 
 /**
- * 判断候选变更（如修改 REVIEW.md 或更换模型）是否允许合入：
- * 要求盲测集 finalRecall 不低于基线，且误报率不恶化。
+ * Decides whether a candidate change (e.g., REVIEW.md edit or model swap) may merge:
+ * holdout finalRecall must not regress and falsePositiveRate must not worsen beyond maxFpIncrease.
  */
 export function isEvalRegressionFree(
   baseline: EvalMetricsReport,
@@ -98,12 +99,18 @@ export function isEvalRegressionFree(
   const reasons: string[] = [];
   if (candidate.finalRecall < baseline.finalRecall) {
     reasons.push(
-      `盲测集最终召回率回退: ${baseline.finalRecall} → ${candidate.finalRecall}`
+      msg(
+        `Holdout final recall regressed: ${baseline.finalRecall} -> ${candidate.finalRecall}`,
+        `盲测集最终召回率回退: ${baseline.finalRecall} → ${candidate.finalRecall}`
+      )
     );
   }
   if (candidate.falsePositiveRate > baseline.falsePositiveRate + maxFpIncrease) {
     reasons.push(
-      `盲测集误报率恶化: ${baseline.falsePositiveRate} → ${candidate.falsePositiveRate}`
+      msg(
+        `Holdout false-positive rate worsened: ${baseline.falsePositiveRate} -> ${candidate.falsePositiveRate}`,
+        `盲测集误报率恶化: ${baseline.falsePositiveRate} → ${candidate.falsePositiveRate}`
+      )
     );
   }
   return { ok: reasons.length === 0, reasons };

@@ -1,15 +1,15 @@
 import type { NormalizedTestSummary } from "../types.js";
 
 /**
- * 解析 JUnit XML 测试报告（兼容 pytest / Surefire / nextest / Vitest / .NET 转换输出）。
- * 采用零依赖的标签属性解析，避免引入第三方 XML 库及 XXE 风险。
+ * Parses JUnit XML test reports (compatible with pytest / Surefire / nextest / Vitest / .NET adapters).
+ * Uses zero-dependency attribute matching to avoid third-party XML parsers and XXE risks.
  */
 export function parseJUnitXml(xml: string): NormalizedTestSummary {
   let executed = 0;
   let failed = 0;
   let skipped = 0;
 
-  // 优先匹配 <testsuite ...> 汇总属性；若无 testsuite 属性则回退统计 <testcase>
+  // Prefer <testsuite ...> summary attributes; fall back to counting <testcase> nodes.
   const suiteRegex = /<testsuite\b([^>]*)>/g;
   const suites = Array.from(xml.matchAll(suiteRegex));
   if (suites.length > 0) {
@@ -30,7 +30,7 @@ export function parseJUnitXml(xml: string): NormalizedTestSummary {
     }
   }
 
-  // 回退：直接扫描 <testcase> 节点
+  // Fallback: scan <testcase> elements directly.
   const caseRegex = /<testcase\b[^>]*?(?:\/>|>([\s\S]*?)<\/testcase>)/g;
   for (const match of xml.matchAll(caseRegex)) {
     const body = match[1] ?? "";
@@ -46,7 +46,7 @@ export function parseJUnitXml(xml: string): NormalizedTestSummary {
 }
 
 /**
- * 解析 `go test -json` 输出流，仅统计叶子测试用例事件（存在 Test 字段的 pass/fail/skip）。
+ * Parses `go test -json` output stream, counting only leaf test events (events with a Test field).
  */
 export function parseGoTestJson(ndjson: string): NormalizedTestSummary {
   let passed = 0;
@@ -63,7 +63,7 @@ export function parseGoTestJson(ndjson: string): NormalizedTestSummary {
       else if (evt.Action === "fail") failed += 1;
       else if (evt.Action === "skip") skipped += 1;
     } catch {
-      // 忽略非 JSON 行（如编译输出或日志）
+      // Ignore non-JSON lines (such as compiler output or logs).
     }
   }
   return {
@@ -75,7 +75,7 @@ export function parseGoTestJson(ndjson: string): NormalizedTestSummary {
 }
 
 /**
- * 解析 LCOV 覆盖率报告（适用于 Node.js / TS / Rust llvm-cov / C++）。
+ * Parses LCOV coverage reports (Node.js / TS / Rust llvm-cov / C++).
  */
 export function parseLcov(lcov: string): Pick<
   NormalizedTestSummary,
@@ -103,7 +103,7 @@ export function parseLcov(lcov: string): Pick<
 }
 
 /**
- * 解析 Cobertura XML 覆盖率报告（适用于 Python coverage.py / .NET Coverlet）。
+ * Parses Cobertura XML coverage reports (Python coverage.py / .NET Coverlet).
  */
 export function parseCoberturaXml(xml: string): Pick<
   NormalizedTestSummary,
@@ -120,7 +120,7 @@ export function parseCoberturaXml(xml: string): Pick<
   };
 }
 
-/** 将测试数量与覆盖率摘要合并为完整的 NormalizedTestSummary */
+/** Merges test counts and coverage metrics into a normalized summary. */
 export function mergeTestSummary(
   counts: NormalizedTestSummary,
   coverage?: Pick<NormalizedTestSummary, "line_coverage_pct" | "branch_coverage_pct">

@@ -1,3 +1,4 @@
+import { msg } from "../i18n.js";
 import type {
   GateMode,
   ModelPolicyMode,
@@ -5,7 +6,7 @@ import type {
   SecurityPolicyConfig,
 } from "../types.js";
 
-/** Layer 0 引擎硬不变量：无论任何 Preset 或业务配置都绝不允许移除的基础受保护路径 */
+/** Layer 0 engine invariants: protected paths that no preset or repo config may remove. */
 export const LAYER0_PROTECTED_FILES = [
   "CODEOWNERS",
   ".github/workflows/**",
@@ -41,10 +42,10 @@ const GATE_MODE_RANK: Record<GateMode, number> = {
 };
 
 /**
- * model_policy.mode 不可比较偏序合并（3×3 矩阵）：
- * - strict_id 底线：保持逐模型精确白名单与驻留约束，拒绝任何降级；
- * - loopback_only 底线：锁死本机回环，绝不允许切往外部网络模式；
- * - endpoint_and_prefix 底线：允许下层收紧为 strict_id 或 loopback_only。
+ * Incomparable partial-order merge for model_policy.mode (3x3 matrix):
+ * - strict_id floor: keeps exact model ID allowlisting and residency rules;
+ * - loopback_only floor: locks traffic to loopback and never switches to external networks;
+ * - endpoint_and_prefix floor: allows tightening to strict_id or loopback_only.
  */
 export function mergeModelPolicyMode(
   floor: ModelPolicyMode,
@@ -52,16 +53,15 @@ export function mergeModelPolicyMode(
 ): ModelPolicyMode {
   if (floor === "strict_id") return "strict_id";
   if (floor === "loopback_only") return "loopback_only";
-  // floor === "endpoint_and_prefix"
   return candidate;
 }
 
-/** 归一化主机名集合（trim + 小写，避免大小写差异误判为空交集） */
+/** Normalizes host lists (trim + lowercase) so case differences do not create false empty intersections. */
 function normalizeHosts(hosts: readonly string[]): string[] {
   return Array.from(new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean)));
 }
 
-/** 域名放行集合单调交集：Floor 非空且下层未定义时继承 Floor；下层已定义时取交集（空交集保持 [] Fail-Closed） */
+/** Monotonic host-list intersection: inherits floor when unset; intersects when set (empty stays [] fail-closed). */
 function intersectHosts(
   current: readonly string[] | undefined,
   floor: readonly string[] | undefined
@@ -93,10 +93,9 @@ function minNullable(a: number | null, b?: number): number | null {
 }
 
 /**
- * 单调不可降级风险策略合并算子：
- * 顺序为 Layer 0 → Locked Floor → Preset 底线 → 仓库主干策略。
- * 为什么不用普通 deepMerge：安全字段必须满足单调性（只能收紧不能放宽），
- * 防止下游配置意外删掉 protected_files、把 enforce 降成 off 或调高覆盖率容忍度。
+ * Monotonic non-downgradable risk policy merger.
+ * Order: Layer 0 -> Locked Floor -> Preset floor -> repository policy.
+ * Plain deepMerge is avoided because security fields must only tighten, never relax.
  */
 export function mergeRiskPolicyMonotonic(
   repoPolicy: RiskPolicyConfig,
@@ -105,14 +104,14 @@ export function mergeRiskPolicyMonotonic(
   const clampedWarnings: string[] = [];
   const merged: RiskPolicyConfig = structuredClone(repoPolicy);
 
-  // Layer 0 强制并入受保护路径
+  // Layer 0 always unions base protected paths.
   merged.trusted_policy_origin.protected_files = unionStrings(
     LAYER0_PROTECTED_FILES,
     merged.trusted_policy_origin.protected_files
   );
 
   for (const floor of floors) {
-    // 1. 保护名单与拦截模式：并集（∪）
+    // 1. Protected paths and block patterns: union.
     merged.trusted_policy_origin.protected_files = unionStrings(
       merged.trusted_policy_origin.protected_files,
       floor.protected_files
@@ -122,57 +121,86 @@ export function mergeRiskPolicyMonotonic(
       floor.block_test_skip_patterns
     );
 
-    // 2. 三态门禁开关：max()（off < observe < enforce）
+    // 2. Three-state gate switches: max() (off < observe < enforce).
     if (floor.gate_modes) {
       for (const key of Object.keys(floor.gate_modes) as Array<keyof RiskPolicyConfig["gate_modes"]>) {
         const floorVal = floor.gate_modes[key];
         const curVal = merged.gate_modes[key];
         const nextVal = maxGateMode(curVal, floorVal);
         if (nextVal !== curVal) {
-          clampedWarnings.push(`gate_modes.${key} 被底线策略收紧：${curVal} -> ${nextVal}`);
+          clampedWarnings.push(
+            msg(
+              `gate_modes.${key} tightened by floor policy: ${curVal} -> ${nextVal}`,
+              `gate_modes.${key} 被底线策略收紧：${curVal} -> ${nextVal}`
+            )
+          );
         }
         merged.gate_modes[key] = nextVal;
       }
     }
 
-    // 3. 布尔开关：逻辑或（||）
+    // 3. Boolean flags: logical OR.
     if (floor.block_test_file_deletion && !merged.anti_tamper.block_test_file_deletion) {
-      clampedWarnings.push("anti_tamper.block_test_file_deletion 被底线策略强制开启");
+      clampedWarnings.push(
+        msg(
+          "anti_tamper.block_test_file_deletion force-enabled by floor policy",
+          "anti_tamper.block_test_file_deletion 被底线策略强制开启"
+        )
+      );
       merged.anti_tamper.block_test_file_deletion = true;
     }
     if (floor.require_trusted_author_for_l0 && !merged.levels.L0.require_trusted_author) {
-      clampedWarnings.push("levels.L0.require_trusted_author 被底线策略强制开启");
+      clampedWarnings.push(
+        msg(
+          "levels.L0.require_trusted_author force-enabled by floor policy",
+          "levels.L0.require_trusted_author 被底线策略强制开启"
+        )
+      );
       merged.levels.L0.require_trusted_author = true;
     }
     if (floor.require_heterogeneous_security_review) {
       for (const lvl of ["L1", "L2"] as const) {
         if (!merged.levels[lvl].require_heterogeneous_security_review) {
-          clampedWarnings.push(`levels.${lvl}.require_heterogeneous_security_review 被底线策略强制开启`);
+          clampedWarnings.push(
+            msg(
+              `levels.${lvl}.require_heterogeneous_security_review force-enabled by floor policy`,
+              `levels.${lvl}.require_heterogeneous_security_review 被底线策略强制开启`
+            )
+          );
           merged.levels[lvl].require_heterogeneous_security_review = true;
         }
       }
     }
 
-    // 4. 数值阈值：审批人数 max()，规模与覆盖率容忍度 min()
+    // 4. Numeric thresholds: max() for required approvals, min() for change-size and coverage-drop caps.
     for (const lvl of ["L0", "L1", "L2"] as const) {
       const reqMin = floor.required_human_approvals?.[lvl];
       if (reqMin !== undefined && merged.levels[lvl].required_human_approvals < reqMin) {
         clampedWarnings.push(
-          `levels.${lvl}.required_human_approvals 被底线策略收紧：${merged.levels[lvl].required_human_approvals} -> ${reqMin}`
+          msg(
+            `levels.${lvl}.required_human_approvals tightened by floor policy: ${merged.levels[lvl].required_human_approvals} -> ${reqMin}`,
+            `levels.${lvl}.required_human_approvals 被底线策略收紧：${merged.levels[lvl].required_human_approvals} -> ${reqMin}`
+          )
         );
         merged.levels[lvl].required_human_approvals = reqMin;
       }
       const maxFiles = minNullable(merged.levels[lvl].max_changed_files, floor.max_changed_files?.[lvl]);
       if (maxFiles !== merged.levels[lvl].max_changed_files) {
         clampedWarnings.push(
-          `levels.${lvl}.max_changed_files 被底线策略收紧：${String(merged.levels[lvl].max_changed_files)} -> ${String(maxFiles)}`
+          msg(
+            `levels.${lvl}.max_changed_files tightened by floor policy: ${String(merged.levels[lvl].max_changed_files)} -> ${String(maxFiles)}`,
+            `levels.${lvl}.max_changed_files 被底线策略收紧：${String(merged.levels[lvl].max_changed_files)} -> ${String(maxFiles)}`
+          )
         );
         merged.levels[lvl].max_changed_files = maxFiles;
       }
       const maxLines = minNullable(merged.levels[lvl].max_changed_lines, floor.max_changed_lines?.[lvl]);
       if (maxLines !== merged.levels[lvl].max_changed_lines) {
         clampedWarnings.push(
-          `levels.${lvl}.max_changed_lines 被底线策略收紧：${String(merged.levels[lvl].max_changed_lines)} -> ${String(maxLines)}`
+          msg(
+            `levels.${lvl}.max_changed_lines tightened by floor policy: ${String(merged.levels[lvl].max_changed_lines)} -> ${String(maxLines)}`,
+            `levels.${lvl}.max_changed_lines 被底线策略收紧：${String(merged.levels[lvl].max_changed_lines)} -> ${String(maxLines)}`
+          )
         );
         merged.levels[lvl].max_changed_lines = maxLines;
       }
@@ -183,7 +211,10 @@ export function mergeRiskPolicyMonotonic(
       merged.anti_tamper.max_coverage_drop_percent > floor.max_coverage_drop_percent
     ) {
       clampedWarnings.push(
-        `anti_tamper.max_coverage_drop_percent 被底线策略收紧：${merged.anti_tamper.max_coverage_drop_percent} -> ${floor.max_coverage_drop_percent}`
+        msg(
+          `anti_tamper.max_coverage_drop_percent tightened by floor policy: ${merged.anti_tamper.max_coverage_drop_percent} -> ${floor.max_coverage_drop_percent}`,
+          `anti_tamper.max_coverage_drop_percent 被底线策略收紧：${merged.anti_tamper.max_coverage_drop_percent} -> ${floor.max_coverage_drop_percent}`
+        )
       );
       merged.anti_tamper.max_coverage_drop_percent = floor.max_coverage_drop_percent;
     }
@@ -193,8 +224,8 @@ export function mergeRiskPolicyMonotonic(
 }
 
 /**
- * 单调不可降级安全策略合并算子：
- * 保护 enforce_no_cross_border 与 model_policy.mode 不被业务配置悄悄降级。
+ * Monotonic non-downgradable security policy merger.
+ * Protects enforce_no_cross_border and model_policy.mode from silent relaxation.
  */
 export function mergeSecurityPolicyMonotonic(
   repoPolicy: SecurityPolicyConfig,
@@ -205,7 +236,12 @@ export function mergeSecurityPolicyMonotonic(
 
   for (const floor of floors) {
     if (floor.enforce_no_cross_border && !merged.data_residency.enforce_no_cross_border) {
-      clampedWarnings.push("data_residency.enforce_no_cross_border 被底线策略强制开启");
+      clampedWarnings.push(
+        msg(
+          "data_residency.enforce_no_cross_border force-enabled by floor policy",
+          "data_residency.enforce_no_cross_border 被底线策略强制开启"
+        )
+      );
       merged.data_residency.enforce_no_cross_border = true;
     }
 
@@ -213,7 +249,12 @@ export function mergeSecurityPolicyMonotonic(
       const currentMode: ModelPolicyMode = merged.model_policy?.mode ?? "strict_id";
       const nextMode = mergeModelPolicyMode(floor.model_policy_mode, currentMode);
       if (nextMode !== currentMode) {
-        clampedWarnings.push(`model_policy.mode 被底线策略收紧：${currentMode} -> ${nextMode}`);
+        clampedWarnings.push(
+          msg(
+            `model_policy.mode tightened by floor policy: ${currentMode} -> ${nextMode}`,
+            `model_policy.mode 被底线策略收紧：${currentMode} -> ${nextMode}`
+          )
+        );
       }
       const allowedHosts = intersectHosts(
         merged.model_policy?.allowed_endpoint_hosts,

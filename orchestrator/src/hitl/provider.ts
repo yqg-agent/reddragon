@@ -1,13 +1,13 @@
 import type { EscalationCardPayload, HumanNotifier } from "../types.js";
 
 /**
- * 统一的人机协同审批通道接口（HitlProvider）。
- * 默认零基础设施实现为 github-pr，企业内网可选内置 feishu 实现。
+ * Unified Human-in-the-Loop (HITL) provider interface.
+ * Default zero-infra implementation is github-pr; enterprise deployments may use feishu.
  */
 export interface HitlProvider extends HumanNotifier {
   readonly name: "github-pr" | "feishu" | "cli" | string;
-  /** 发送审批/升级通知（与 HumanNotifier.sendEscalationCard 等价） */
+  /** Sends an approval or escalation notification (equivalent to HumanNotifier.sendEscalationCard). */
   notify(payload: EscalationCardPayload): Promise<void>;
-  /** 可选：更新已发出的审批状态（如卡片置灰或评论刷新） */
+  /** Optional: updates an existing approval notification (e.g., graying out a card or refreshing a comment). */
   updateStatus?(refId: string, statusText: string): Promise<void>;
 }

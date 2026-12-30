@@ -1,4 +1,5 @@
 import { detectRepoToolchains } from "./detector/toolchain-detector.js";
+import { msg } from "./i18n.js";
 import {
   evaluateRiskLevel,
   getHostHeadSha,
@@ -21,7 +22,7 @@ import type {
 export interface DualReviewSummary {
   passed: boolean;
   blockingMessages: string[];
-  /** 结构化阻断发现，供下一轮增量复审回归核验 */
+  /** Structured blocking findings passed to the next incremental review round. */
   blockingFindings?: unknown[];
 }
 
@@ -33,9 +34,9 @@ export interface OrchestratorContext {
   store: SqliteStateStore;
   runner: AgentSandboxRunner;
   notifier: HumanNotifier;
-  /** 可选：注入休眠函数便于单测验证指数退避 */
+  /** Optional sleep function for testing exponential backoff deterministically. */
   sleepFn?: (ms: number) => Promise<void>;
-  /** 可选：双轨评审钩子（Phase 2 接入 DualReviewEngine） */
+  /** Optional dual-track review hook. */
   runDualReview?: (params: {
     baseSha: string;
     headSha: string;
@@ -44,7 +45,7 @@ export interface OrchestratorContext {
     riskLevel: RiskLevel;
     codingModel?: string;
   }) => Promise<DualReviewSummary>;
-  /** 可选：获取基线与当前测试/覆盖率指标 */
+  /** Optional hook returning baseline and current test/coverage summaries. */
   collectTestMetrics?: (headSha: string) => Promise<{
     baseline?: NormalizedTestSummary;
     current?: NormalizedTestSummary;
@@ -63,11 +64,11 @@ export interface RunOutcome {
 }
 
 /**
- * RedDragon v2.1 持久化编排状态机：
- * 1. 所有风险、路径、防作弊裁决仅使用宿主机 Git 真实结果，绝不信任沙箱 result.json；
- * 2. 阶段独立预算（infraRetries / localFixRounds / reviewFixRounds），支持指数退避；
- * 3. 启动自动申请路径互斥锁，离开运行态时保证释放；
- * 4. 每一次关键状态迁移写入 SQLite 与 append-only 审计流水。
+ * RedDragon v2.1 durable orchestration state machine:
+ * 1. Derives all risk, path, and anti-tamper verdicts from host Git output, never sandbox result.json;
+ * 2. Maintains separate budgets (infraRetries / localFixRounds / reviewFixRounds) with exponential backoff;
+ * 3. Acquires path mutex locks on start and releases them on terminal/error exits;
+ * 4. Persists state transitions and append-only audit events to SQLite.
  */
 export class RedDragonOrchestrator {
   private readonly sleepFn: (ms: number) => Promise<void>;
@@ -88,7 +89,7 @@ export class RedDragonOrchestrator {
     let currentHeadSha = task.repo.base_sha;
     let runAttempt = task.run_attempt;
     let previousBlockingFindings: unknown[] = [];
-    // 当任务挂起至 HUMAN_GATE 或 MERGE_QUEUE 时保持路径锁，防止审批期间并发任务踩踏同一目录；仅在终态或异常时释放
+    // Hold path locks while parked in HUMAN_GATE or MERGE_QUEUE; release only on terminal or error exits.
     let keepLocks = false;
     const observedViolations: string[] = [];
 
@@ -115,7 +116,7 @@ export class RedDragonOrchestrator {
       });
     };
 
-    // 初始化任务记录并申请模块路径互斥锁
+    // Initialize task row and acquire path mutex locks.
     persistState("INTAKE");
     const lockRes = this.ctx.store.acquirePathLocks(
       task.repo.name,
@@ -137,7 +138,7 @@ export class RedDragonOrchestrator {
     }
 
     try {
-      // 确定性技术栈探测（自动适配不同业务仓库）
+      // Deterministic toolchain detection.
       const toolchains = detectRepoToolchains(this.ctx.repoDir, {
         trustedRef: this.trustedRef,
       });
@@ -159,12 +160,12 @@ export class RedDragonOrchestrator {
         });
         runAttempt += 1;
 
-        // 仅累加来自 LLM 网关的真实账本费用，不信任沙箱上报值
+        // Accumulate only authoritative gateway billing facts, never sandbox self-reports.
         if (execRes.authoritativeFacts) {
           totalCostUsd += execRes.authoritativeFacts.actual_cost_usd;
         }
 
-        // 真实费用硬熔断：公网付费 API 场景下超过任务预算立即终止，严禁继续自愈/评审烧钱
+        // Hard cost circuit breaker: escalate immediately once authoritative spend reaches task budget.
         if (task.budgets.max_cost_usd > 0 && totalCostUsd >= task.budgets.max_cost_usd) {
           return await this.escalate({
             task,
@@ -178,13 +179,16 @@ export class RedDragonOrchestrator {
             totalCostUsd,
             observedViolations,
             details: [
-              `任务累计真实费用 $${totalCostUsd.toFixed(4)} 已达到或超过预算上限 $${task.budgets.max_cost_usd.toFixed(4)}`,
+              msg(
+                `Authoritative task spend $${totalCostUsd.toFixed(4)} reached budget cap $${task.budgets.max_cost_usd.toFixed(4)}`,
+                `任务累计真实费用 $${totalCostUsd.toFixed(4)} 已达到或超过预算上限 $${task.budgets.max_cost_usd.toFixed(4)}`
+              ),
             ],
             artifactDir: execRes.archivedArtifactsDir,
           });
         }
 
-        // 退出码 40：基础设施瞬时故障 -> 指数退避重试，不消耗代码修复预算
+        // Exit code 40: transient infra failure -> exponential backoff retry without burning fix budgets.
         if (execRes.exitCode === 40) {
           infraRetries += 1;
           if (infraRetries > maxInfra) {
@@ -200,7 +204,10 @@ export class RedDragonOrchestrator {
               totalCostUsd,
               observedViolations,
               details: [
-                `沙箱或模型网关连续故障 ${infraRetries} 次`,
+                msg(
+                  `Sandbox or model gateway failed ${infraRetries} consecutive times`,
+                  `沙箱或模型网关连续故障 ${infraRetries} 次`
+                ),
                 redactSecrets(execRes.stderr.slice(0, 500)),
               ],
               artifactDir: execRes.archivedArtifactsDir,
@@ -215,7 +222,7 @@ export class RedDragonOrchestrator {
           continue;
         }
 
-        // 退出码 20：Agent 主动请求人类决策
+        // Exit code 20: agent explicitly requested human intervention.
         if (execRes.exitCode === 20) {
           return await this.escalate({
             task,
@@ -230,14 +237,15 @@ export class RedDragonOrchestrator {
             observedViolations,
             details: [
               redactSecrets(
-                execRes.untrustedResult?.escalation.reason ?? "Agent 主动声明需要人类决策"
+                execRes.untrustedResult?.escalation.reason ??
+                  msg("Agent explicitly requested human decision", "Agent 主动声明需要人类决策")
               ),
             ],
             artifactDir: execRes.archivedArtifactsDir,
           });
         }
 
-        // 退出码 30：超时、超轮次或超费用预算
+        // Exit code 30: timeout, turn, or cost budget exceeded.
         if (execRes.exitCode === 30) {
           return await this.escalate({
             task,
@@ -250,15 +258,20 @@ export class RedDragonOrchestrator {
             reviewFixRounds,
             totalCostUsd,
             observedViolations,
-            details: ["执行超出时间、轮次或费用预算，已强制终止并保留现场产物。"],
+            details: [
+              msg(
+                "Execution exceeded time, turn, or cost budget and was terminated with artifacts preserved.",
+                "执行超出时间、轮次或费用预算，已强制终止并保留现场产物。"
+              ),
+            ],
             artifactDir: execRes.archivedArtifactsDir,
           });
         }
 
-        // 退出码 10：本地验证未通过 -> 独立消耗 localFixRounds 并回灌脱敏日志摘要
+        // Exit code 10: local verification failed -> consume localFixRounds and feed redacted excerpt back.
         if (execRes.exitCode === 10) {
           const excerpt = redactSecrets(execRes.logExcerpt ?? execRes.stderr.slice(0, 1000));
-          // 先检查再递增：确保 maxLocalFix=3 时恰好允许 3 轮 LOCAL_FIX（而非 2 轮），且升级时计数精确等于预算上限
+          // Check before incrementing so maxLocalFix=3 grants exactly 3 LOCAL_FIX rounds.
           if (localFixRounds >= maxLocalFix) {
             return await this.escalate({
               task,
@@ -271,7 +284,13 @@ export class RedDragonOrchestrator {
               reviewFixRounds,
               totalCostUsd,
               observedViolations,
-              details: [`本地验证连续 ${maxLocalFix} 轮自愈失败`, excerpt],
+              details: [
+                msg(
+                  `Local verification failed after ${maxLocalFix} consecutive self-heal rounds`,
+                  `本地验证连续 ${maxLocalFix} 轮自愈失败`
+                ),
+                excerpt,
+              ],
               artifactDir: execRes.archivedArtifactsDir,
             });
           }
@@ -289,7 +308,7 @@ export class RedDragonOrchestrator {
           continue;
         }
 
-        // 退出码 0：严禁信任沙箱 result.json，宿主机独立执行后置审计与风险重评
+        // Exit code 0: ignore sandbox result.json and run independent host post-check and risk evaluation.
         if (execRes.exitCode === 0) {
           persistState("HOST_AUDIT");
           currentHeadSha = getHostHeadSha(this.ctx.repoDir);
@@ -325,7 +344,7 @@ export class RedDragonOrchestrator {
             });
           }
 
-          // 空 Diff 拦截：沙箱退出码 0 但没有任何真实文件改动时，禁止走 L0 自动合并，强制转人工核查
+          // Empty-diff guard: exit code 0 with zero changed files must escalate instead of auto-merging.
           if (postCheck.changedFiles.length === 0) {
             return await this.escalate({
               task,
@@ -339,13 +358,16 @@ export class RedDragonOrchestrator {
               totalCostUsd,
               observedViolations,
               details: [
-                "沙箱返回成功（退出码 0），但宿主机三点 Diff 未检测到任何文件改动（空 Diff 拦截），请人工核查任务目标或适配器日志。",
+                msg(
+                  "Sandbox exited 0 but the host three-dot diff found zero changed files (empty-diff guard); manual review required.",
+                  "沙箱返回成功（退出码 0），但宿主机三点 Diff 未检测到任何文件改动（空 Diff 拦截），请人工核查任务目标或适配器日志。"
+                ),
               ],
               artifactDir: execRes.archivedArtifactsDir,
             });
           }
 
-          // 基于宿主机真实 Diff 文件列表、行数与作者信任度重评风险等级
+          // Re-evaluate risk level using host-measured changed files, lines, and author trust.
           currentRisk = evaluateRiskLevel(
             postCheck.changedFiles,
             postCheck.totalChangedLines,
@@ -354,7 +376,7 @@ export class RedDragonOrchestrator {
           );
           const levelPolicy = this.ctx.policy.levels[currentRisk];
 
-          // 双轨评审阶段（独立预算，支持增量 Diff）
+          // Dual-track review stage (independent budget, incremental diff).
           persistState("DUAL_REVIEW");
           if (this.ctx.runDualReview) {
             const reviewRes = await this.ctx.runDualReview({
@@ -367,7 +389,7 @@ export class RedDragonOrchestrator {
             });
             if (!reviewRes.passed) {
               previousBlockingFindings = reviewRes.blockingFindings ?? [];
-              // 先检查再递增：确保 maxReviewFix=3 时恰好允许 3 轮 REVIEW_FIX（而非 2 轮），且升级时计数精确等于预算上限
+              // Check before incrementing so maxReviewFix=3 grants exactly 3 REVIEW_FIX rounds.
               if (reviewFixRounds >= maxReviewFix) {
                 return await this.escalate({
                   task,
@@ -381,7 +403,10 @@ export class RedDragonOrchestrator {
                   totalCostUsd,
                   observedViolations,
                   details: [
-                    `双轨评审连续 ${maxReviewFix} 轮整改未通过`,
+                    msg(
+                      `Dual-track review failed after ${maxReviewFix} consecutive remediation rounds`,
+                      `双轨评审连续 ${maxReviewFix} 轮整改未通过`
+                    ),
                     ...reviewRes.blockingMessages,
                   ],
                   artifactDir: execRes.archivedArtifactsDir,
@@ -403,7 +428,7 @@ export class RedDragonOrchestrator {
             previousBlockingFindings = [];
           }
 
-          // 放行判定：只有 L0 + 可信作者 + auto_merge + gate_modes.l0_auto_merge === 'enforce' 才免审入队
+          // Release check: only L0 + trusted author + auto_merge + gate_modes.l0_auto_merge === 'enforce' skips human gate.
           const canAutoMerge =
             currentRisk === "L0" &&
             task.initiator.trusted_author &&
@@ -423,12 +448,18 @@ export class RedDragonOrchestrator {
               riskLevel: currentRisk,
               trigger: "APPROVAL_REQUIRED",
               headSha: currentHeadSha,
-              summary: `任务 ${task.task_id} 已通过宿主机校验与评审，风险等级 ${currentRisk}，等待飞书/GitHub 审批。`,
+              summary: msg(
+                `Task ${task.task_id} passed host checks and review (risk ${currentRisk}); awaiting approval.`,
+                `任务 ${task.task_id} 已通过宿主机校验与评审，风险等级 ${currentRisk}，等待飞书/GitHub 审批。`
+              ),
               details: [
-                `真实改动文件数: ${postCheck.changedFiles.length}`,
-                `真实改动行数: ${postCheck.totalChangedLines}`,
-                `提交 SHA: ${currentHeadSha}`,
-                `需人类审批数: ${Math.max(1, levelPolicy.required_human_approvals)}`,
+                msg(`Changed files: ${postCheck.changedFiles.length}`, `真实改动文件数: ${postCheck.changedFiles.length}`),
+                msg(`Changed lines: ${postCheck.totalChangedLines}`, `真实改动行数: ${postCheck.totalChangedLines}`),
+                msg(`Commit SHA: ${currentHeadSha}`, `提交 SHA: ${currentHeadSha}`),
+                msg(
+                  `Required human approvals: ${Math.max(1, levelPolicy.required_human_approvals)}`,
+                  `需人类审批数: ${Math.max(1, levelPolicy.required_human_approvals)}`
+                ),
               ],
               artifactDir: execRes.archivedArtifactsDir,
             });
@@ -460,7 +491,7 @@ export class RedDragonOrchestrator {
           };
         }
 
-        // 未分类退出码：保守升级人工
+        // Unclassified exit code: conservatively escalate to human.
         return await this.escalate({
           task,
           state: "ESCALATED",
@@ -473,14 +504,14 @@ export class RedDragonOrchestrator {
           totalCostUsd,
           observedViolations,
           details: [
-            `未预期的沙箱退出码: ${execRes.exitCode}`,
+            msg(`Unexpected sandbox exit code: ${execRes.exitCode}`, `未预期的沙箱退出码: ${execRes.exitCode}`),
             redactSecrets(execRes.stderr.slice(0, 500)),
           ],
           artifactDir: execRes.archivedArtifactsDir,
         });
       }
     } finally {
-      // 仅在终态（ESCALATED/REJECTED/CLOSED）或未捕获异常时释放路径锁；挂起态靠审批流完成或 TTL 租约回收释放
+      // Release locks only on terminal states or uncaught exceptions; parked states rely on approval completion or TTL expiry.
       if (!keepLocks) {
         this.ctx.store.releasePathLocks(task.task_id);
       }
@@ -525,7 +556,10 @@ export class RedDragonOrchestrator {
       riskLevel: params.riskLevel,
       trigger: params.trigger,
       headSha: params.headSha,
-      summary: `任务 ${params.task.task_id} 触发人工升级 (${params.trigger})`,
+      summary: msg(
+        `Task ${params.task.task_id} escalated to human (${params.trigger})`,
+        `任务 ${params.task.task_id} 触发人工升级 (${params.trigger})`
+      ),
       details: params.details,
       artifactDir: params.artifactDir,
     });

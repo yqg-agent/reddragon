@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import YAML from "yaml";
 import { resolveAssetPath } from "../assets.js";
+import { msg } from "../i18n.js";
 import { safeGit } from "../policy/trusted-policy.js";
 import type {
   ApproversConfig,
@@ -35,7 +36,7 @@ export interface EffectiveConfigBundle {
   clampedWarnings: string[];
 }
 
-/** 从三级资产定位器或指定目录读取内置 Preset YAML（不依赖 process.cwd()） */
+/** Reads a built-in preset YAML via the asset resolver or an explicit directory (never depends on process.cwd()). */
 export function loadPreset(
   presetName: PresetName,
   presetsDir?: string
@@ -44,7 +45,12 @@ export function loadPreset(
     ? resolve(presetsDir, `${presetName}.yaml`)
     : resolveAssetPath(`presets/${presetName}.yaml`);
   if (!existsSync(filePath)) {
-    throw new Error(`未找到 RedDragon 预设文件: ${filePath}`);
+    throw new Error(
+      msg(
+        `RedDragon preset file not found: ${filePath}`,
+        `未找到 RedDragon 预设文件: ${filePath}`
+      )
+    );
   }
   return YAML.parse(readFileSync(filePath, "utf-8")) as PresetConfig;
 }
@@ -58,8 +64,9 @@ function tryReadFromGit(repoDir: string, ref: string, relPath: string): string |
 }
 
 /**
- * 统一从受保护主干加载 5 层正交配置并执行单调不可降级合并：
- * Layer 0 → Locked Floor（可选环境变量文件）→ Preset → 仓库主干配置文件。
+ * Loads the 5-layer orthogonal configuration from the protected base branch and
+ * applies monotonic non-downgradable merging:
+ * Layer 0 -> Locked Floor (optional env file) -> Preset -> repository policy files.
  */
 export function loadEffectiveConfigBundle(params: {
   repoDir: string;
@@ -90,11 +97,21 @@ export function loadEffectiveConfigBundle(params: {
 
   const rawRisk = tryReadFromGit(repoDir, trustedRef, "policies/risk-policy.yaml");
   if (!rawRisk) {
-    throw new Error(`受保护引用 ${trustedRef} 缺少 policies/risk-policy.yaml`);
+    throw new Error(
+      msg(
+        `Protected ref ${trustedRef} is missing policies/risk-policy.yaml`,
+        `受保护引用 ${trustedRef} 缺少 policies/risk-policy.yaml`
+      )
+    );
   }
   const rawSec = tryReadFromGit(repoDir, trustedRef, "policies/security-policy.yaml");
   if (!rawSec) {
-    throw new Error(`受保护引用 ${trustedRef} 缺少 policies/security-policy.yaml`);
+    throw new Error(
+      msg(
+        `Protected ref ${trustedRef} is missing policies/security-policy.yaml`,
+        `受保护引用 ${trustedRef} 缺少 policies/security-policy.yaml`
+      )
+    );
   }
 
   const riskMerged = mergeRiskPolicyMonotonic(YAML.parse(rawRisk) as RiskPolicyConfig, floors);

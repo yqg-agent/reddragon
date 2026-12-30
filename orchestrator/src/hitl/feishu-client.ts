@@ -1,3 +1,4 @@
+import { msg } from "../i18n.js";
 import { redactSecrets } from "../runner/redact.js";
 import type { SqliteStateStore } from "../store/sqlite-store.js";
 import type { EscalationCardPayload, RiskLevel } from "../types.js";
@@ -6,7 +7,7 @@ import type { HitlProvider } from "./provider.js";
 export interface FeishuAppConfig {
   appId: string;
   appSecret: string;
-  /** 目标审批群或用户的 receive_id */
+  /** Target approval chat or user receive_id. */
   receiveId: string;
   receiveIdType?: "chat_id" | "open_id";
   baseUrl?: string;
@@ -30,15 +31,15 @@ const RISK_TEMPLATE: Record<RiskLevel, string> = {
   L2: "red",
 };
 
-/** 仅允许常规审批与阶段放行卡片渲染批准按钮，异常升级卡片严禁提供审批入口 */
+/** Only normal approval and stage-confirm cards render Approve buttons; anomaly escalations never do. */
 const APPROVABLE_TRIGGERS = new Set(["APPROVAL_REQUIRED", "STAGE_CONFIRM_REQUIRED"]);
 
 /**
- * 飞书自建应用客户端：
- * 1. tenant_access_token 内存缓存，提前 5 分钟刷新；
- * 2. 所有 HTTP 请求强制配置显式超时（默认 10s）与最多 2 次指数退避重试；
- * 3. 严格同时校验 HTTP 2xx 与 JSON body 的 code === 0，避免静默失败；
- * 4. 卡片正文过脱敏过滤器，仅展示摘要与内网链接，严禁携带大段私有源码。
+ * Feishu custom-app client:
+ * 1. Caches tenant_access_token in memory and refreshes 5 minutes early;
+ * 2. Enforces explicit timeouts (default 10s) and up to 2 retries on all HTTP calls;
+ * 3. Validates both HTTP 2xx and JSON code === 0 to prevent silent failures;
+ * 4. Redacts card payloads and omits raw proprietary source code.
  */
 export class FeishuAppNotifier implements HitlProvider {
   readonly name = "feishu" as const;
@@ -88,7 +89,7 @@ export class FeishuAppNotifier implements HitlProvider {
     }
   }
 
-  /** 原地更新既有飞书卡片（如审批完成或新 Commit 导致过期时转为灰态） */
+  /** Updates an existing Feishu card in place (e.g., turning resolved/expired cards grey). */
   async updateCardStatus(
     messageId: string,
     cardId: string,
@@ -108,7 +109,7 @@ export class FeishuAppNotifier implements HitlProvider {
     );
   }
 
-  /** 获取并缓存 tenant_access_token（提前 5 分钟过期刷新） */
+  /** Fetches and caches tenant_access_token (refreshing 5 minutes before expiry). */
   async getTenantAccessToken(): Promise<string> {
     if (this.cachedToken && Date.now() < this.cachedToken.expiresAtMs) {
       return this.cachedToken.value;
@@ -126,7 +127,9 @@ export class FeishuAppNotifier implements HitlProvider {
     );
     const token = res.tenant_access_token;
     if (!token) {
-      throw new Error("飞书响应缺少 tenant_access_token");
+      throw new Error(
+        msg("Feishu response missing tenant_access_token", "飞书响应缺少 tenant_access_token")
+      );
     }
     const expireSec = res.expire ?? 7200;
     this.cachedToken = {
@@ -136,7 +139,7 @@ export class FeishuAppNotifier implements HitlProvider {
     return token;
   }
 
-  /** 构造脱敏后的飞书交互卡片结构 */
+  /** Builds a redacted Feishu interactive card payload. */
   buildCard(
     cardId: string,
     payload: EscalationCardPayload,
@@ -160,11 +163,19 @@ export class FeishuAppNotifier implements HitlProvider {
       {
         tag: "markdown",
         content: [
-          `**触发原因**：\`${payload.trigger}\``,
-          `**绑定提交**：\`${shaShort}\``,
-          `**变更摘要**：${safeSummary}`,
-          `**关键细节**：\n${safeDetails || "- 无附加信息"}`,
-          mode === "RESOLVED" && statusText ? `**当前状态**：${redactSecrets(statusText)}` : "",
+          msg(`**Trigger**: \`${payload.trigger}\``, `**触发原因**：\`${payload.trigger}\``),
+          msg(`**Commit**: \`${shaShort}\``, `**绑定提交**：\`${shaShort}\``),
+          msg(`**Summary**: ${safeSummary}`, `**变更摘要**：${safeSummary}`),
+          msg(
+            `**Details**:\n${safeDetails || "- No extra details"}`,
+            `**关键细节**：\n${safeDetails || "- 无附加信息"}`
+          ),
+          mode === "RESOLVED" && statusText
+            ? msg(
+                `**Status**: ${redactSecrets(statusText)}`,
+                `**当前状态**：${redactSecrets(statusText)}`
+              )
+            : "",
         ]
           .filter(Boolean)
           .join("\n\n"),
@@ -176,7 +187,7 @@ export class FeishuAppNotifier implements HitlProvider {
       if (APPROVABLE_TRIGGERS.has(payload.trigger)) {
         actions.push({
           tag: "button",
-          text: { tag: "plain_text", content: "批准合并/放行" },
+          text: { tag: "plain_text", content: msg("Approve", "批准合并/放行") },
           type: "primary",
           value: { ...metaValue, action: "APPROVE" },
         });
@@ -184,19 +195,19 @@ export class FeishuAppNotifier implements HitlProvider {
       actions.push(
         {
           tag: "button",
-          text: { tag: "plain_text", content: "要求返工" },
+          text: { tag: "plain_text", content: msg("Request Rework", "要求返工") },
           type: "default",
           value: { ...metaValue, action: "REQUEST_REWORK" },
         },
         {
           tag: "button",
-          text: { tag: "plain_text", content: "人工接管" },
+          text: { tag: "plain_text", content: msg("Take Over", "人工接管") },
           type: "default",
           value: { ...metaValue, action: "TAKE_OVER" },
         },
         {
           tag: "button",
-          text: { tag: "plain_text", content: "关闭 PR" },
+          text: { tag: "plain_text", content: msg("Close PR", "关闭 PR") },
           type: "danger",
           value: { ...metaValue, action: "CLOSE_PR" },
         }
@@ -209,7 +220,7 @@ export class FeishuAppNotifier implements HitlProvider {
         template: mode === "RESOLVED" ? "grey" : RISK_TEMPLATE[payload.riskLevel],
         title: {
           tag: "plain_text",
-          content: `[RedDragon][${payload.riskLevel}] ${mode === "RESOLVED" ? "已处理" : "需人工决策"} · ${payload.taskId}`,
+          content: `[RedDragon][${payload.riskLevel}] ${mode === "RESOLVED" ? msg("Resolved", "已处理") : msg("Action Required", "需人工决策")} · ${payload.taskId}`,
         },
       },
       elements,
@@ -241,12 +252,17 @@ export class FeishuAppNotifier implements HitlProvider {
           signal: controller.signal,
         });
         if (!res.ok) {
-          throw new Error(`飞书 HTTP 错误: ${res.status}`);
+          throw new Error(msg(`Feishu HTTP error: ${res.status}`, `飞书 HTTP 错误: ${res.status}`));
         }
         const json = (await res.json()) as FeishuApiResponse<T>;
-        // 飞书 OpenAPI 常在 HTTP 200 下返回非 0 业务错误码，必须显式校验
+        // Feishu OpenAPI often returns HTTP 200 with a non-zero business code.
         if (json.code !== 0) {
-          throw new Error(`飞书业务错误 (code=${json.code}): ${json.msg}`);
+          throw new Error(
+            msg(
+              `Feishu API error (code=${json.code}): ${json.msg}`,
+              `飞书业务错误 (code=${json.code}): ${json.msg}`
+            )
+          );
         }
         return json;
       } catch (err) {

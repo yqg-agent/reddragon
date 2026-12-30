@@ -1,23 +1,24 @@
+import { msg } from "../i18n.js";
 import type { SqliteStateStore } from "../store/sqlite-store.js";
 import type { GateMode, HumanNotifier } from "../types.js";
 
 export interface GuardrailSnapshot {
   repo: string;
-  /** 过去 14 天 L0 发布总数 */
+  /** L0 releases in the past 14 days. */
   l0Releases14d: number;
-  /** 过去 14 天 L0 回滚数 */
+  /** L0 rollbacks in the past 14 days. */
   l0Rollbacks14d: number;
-  /** 最近连续由 L0 引发的 Revert 次数 */
+  /** Consecutive recent reverts caused by L0 merges. */
   consecutiveL0Reverts: number;
-  /** 过去 7 天防作弊拦截次数 */
+  /** Anti-tamper gate triggers in the past 7 days. */
   testTamperingHits7d: number;
-  /** 连续两周 AI 评审有效率（0~1） */
+  /** AI review signal rate over the last two weeks (0..1). */
   aiReviewSignalRate?: number;
-  /** 当日 LLM 网关累计支出（美元） */
+  /** Daily cumulative LLM gateway spend (USD). */
   dailySpendUsd: number;
-  /** 当日 LLM 网关日预算上限（美元） */
+  /** Daily LLM gateway spend cap (USD). */
   dailyBudgetUsd: number;
-  /** 检测到的非白名单模型/出境越界放行次数（正常必须为 0） */
+  /** Non-allowlisted model or residency breach escapes (must remain 0). */
   complianceBreachCount: number;
 }
 
@@ -38,8 +39,8 @@ export interface CircuitDecision {
 }
 
 /**
- * 质量与合规护栏自动熔断降级器（对应 doc/specs/METRICS_GUARDRAILS.md §4）：
- * 当护栏指标恶化或出现合规越界时自动收紧自动化权限，避免将评审成本转移到线上救火。
+ * Automatic quality and compliance circuit breaker (see doc/specs/METRICS_GUARDRAILS.md §4).
+ * Tightens automation authority when guardrails degrade or compliance breaches occur.
  */
 export async function evaluateCircuitBreaker(params: {
   snapshot: GuardrailSnapshot;
@@ -53,56 +54,78 @@ export async function evaluateCircuitBreaker(params: {
   let nextL0Mode = currentL0AutoMergeMode;
   let allowNewAutoDispatch = true;
 
-  // 1. P0 合规红线：任一非白名单/出境越界放行立即全面熔断
+  // 1. P0 compliance red line: halt immediately on any unauthorized model/residency escape.
   if (snapshot.complianceBreachCount > 0) {
     actions.push("HALT_ALL_COMPLIANCE_P0");
-    reasons.push(`检测到 ${snapshot.complianceBreachCount} 次合规/出境越界放行（P0 立即停机）`);
+    reasons.push(
+      msg(
+        `Detected ${snapshot.complianceBreachCount} compliance/residency breach escape(s) (P0 immediate halt)`,
+        `检测到 ${snapshot.complianceBreachCount} 次合规/出境越界放行（P0 立即停机）`
+      )
+    );
     nextL0Mode = "observe";
     allowNewAutoDispatch = false;
   }
 
-  // 2. L0 质量护栏：14 天回滚率 > 2% 或连续 2 次 Revert 自动收回自动合并权限
+  // 2. L0 quality guardrail: downgrade auto-merge when 14d rollback rate > 2% or 2 consecutive reverts.
   const rollbackRate =
     snapshot.l0Releases14d > 0 ? snapshot.l0Rollbacks14d / snapshot.l0Releases14d : 0;
   if (rollbackRate > 0.02 || snapshot.consecutiveL0Reverts >= 2) {
     actions.push("DOWNGRADE_L0_TO_OBSERVE");
     reasons.push(
       rollbackRate > 0.02
-        ? `L0 14 天回滚率达 ${(rollbackRate * 100).toFixed(2)}%（超过 2.00% 阈值）`
-        : `L0 连续发生 ${snapshot.consecutiveL0Reverts} 次合并后 Revert`
+        ? msg(
+            `L0 14-day rollback rate reached ${(rollbackRate * 100).toFixed(2)}% (threshold 2.00%)`,
+            `L0 14 天回滚率达 ${(rollbackRate * 100).toFixed(2)}%（超过 2.00% 阈值）`
+          )
+        : msg(
+            `L0 had ${snapshot.consecutiveL0Reverts} consecutive post-merge reverts`,
+            `L0 连续发生 ${snapshot.consecutiveL0Reverts} 次合并后 Revert`
+          )
     );
     if (nextL0Mode === "enforce") {
       nextL0Mode = "observe";
     }
   }
 
-  // 3. 防作弊护栏：7 天内命中 ≥ 3 次暂停该仓无头派发
+  // 3. Anti-tamper guardrail: pause headless dispatch after >= 3 hits in 7 days.
   if (snapshot.testTamperingHits7d >= 3) {
     actions.push("PAUSE_AUTO_DISPATCH");
-    reasons.push(`近 7 天防作弊拦截 ${snapshot.testTamperingHits7d} 次，已暂停无头任务派发`);
-    allowNewAutoDispatch = false;
-  }
-
-  // 4. 日预算硬上限
-  if (snapshot.dailyBudgetUsd > 0 && snapshot.dailySpendUsd >= snapshot.dailyBudgetUsd) {
-    actions.push("PAUSE_NEW_NON_URGENT");
     reasons.push(
-      `当日 LLM 支出已达预算上限 ($${snapshot.dailySpendUsd.toFixed(2)} / $${snapshot.dailyBudgetUsd.toFixed(2)})`
+      msg(
+        `${snapshot.testTamperingHits7d} anti-tamper blocks in 7 days; headless dispatch paused`,
+        `近 7 天防作弊拦截 ${snapshot.testTamperingHits7d} 次，已暂停无头任务派发`
+      )
     );
     allowNewAutoDispatch = false;
   }
 
-  // 5. AI 评审有效率过低提醒
+  // 4. Daily spend hard cap.
+  if (snapshot.dailyBudgetUsd > 0 && snapshot.dailySpendUsd >= snapshot.dailyBudgetUsd) {
+    actions.push("PAUSE_NEW_NON_URGENT");
+    reasons.push(
+      msg(
+        `Daily LLM spend hit budget cap ($${snapshot.dailySpendUsd.toFixed(2)} / $${snapshot.dailyBudgetUsd.toFixed(2)})`,
+        `当日 LLM 支出已达预算上限 ($${snapshot.dailySpendUsd.toFixed(2)} / $${snapshot.dailyBudgetUsd.toFixed(2)})`
+      )
+    );
+    allowNewAutoDispatch = false;
+  }
+
+  // 5. Low AI review signal-rate alert.
   if (snapshot.aiReviewSignalRate !== undefined && snapshot.aiReviewSignalRate < 0.6) {
     actions.push("ALERT_TUNE_REVIEW_MD");
     reasons.push(
-      `AI 评审有效率偏低 (${(snapshot.aiReviewSignalRate * 100).toFixed(1)}% < 60%)，请调优 REVIEW.md`
+      msg(
+        `AI review signal rate is low (${(snapshot.aiReviewSignalRate * 100).toFixed(1)}% < 60%); tune REVIEW.md`,
+        `AI 评审有效率偏低 (${(snapshot.aiReviewSignalRate * 100).toFixed(1)}% < 60%)，请调优 REVIEW.md`
+      )
     );
   }
 
   const tripped = actions.length > 0;
   if (tripped) {
-    // 持久化熔断状态，确保重启后与后续任务派发均受拦截（需人工显式 reset 解除）
+    // Persist circuit-breaker state across restarts until explicit human reset.
     store?.upsertCircuitBreakerState({
       repo: snapshot.repo,
       allow_new_auto_dispatch: allowNewAutoDispatch,
@@ -121,7 +144,10 @@ export async function evaluateCircuitBreaker(params: {
         taskId: `CB-${snapshot.repo}`,
         riskLevel: actions.includes("HALT_ALL_COMPLIANCE_P0") ? "L2" : "L1",
         trigger: "CIRCUIT_BREAKER_TRIPPED",
-        summary: `仓库 ${snapshot.repo} 触发自动护栏熔断 (${actions.join(", ")})`,
+        summary: msg(
+          `Repository ${snapshot.repo} tripped guardrail circuit breaker (${actions.join(", ")})`,
+          `仓库 ${snapshot.repo} 触发自动护栏熔断 (${actions.join(", ")})`
+        ),
         details: reasons,
       });
     }

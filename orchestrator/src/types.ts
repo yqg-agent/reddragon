@@ -1,6 +1,6 @@
 /**
- * RedDragon v2.1 核心领域类型与契约定义
- * 与 doc/specs/ 下六份规范文档严格对齐。
+ * RedDragon v2.1 core domain types and contract definitions.
+ * Strictly aligned with the six engineering specs under doc/specs/.
  */
 
 export type RiskLevel = "L0" | "L1" | "L2";
@@ -16,7 +16,7 @@ export type PresetName = "public-cloud" | "local-solo" | "airgapped-enterprise";
 export type ModelPolicyMode = "strict_id" | "endpoint_and_prefix" | "loopback_only";
 
 export interface ModelPolicyConfig {
-  /** 模型准入模式：企业逐 ID 锁死 / 公有云域名+前缀 / 本机回环 */
+  /** Model admission mode: exact ID allowlist / endpoint+prefix / loopback only. */
   mode: ModelPolicyMode;
   allowed_endpoint_hosts?: string[];
   provider_family_prefixes?: Record<string, string[]>;
@@ -140,8 +140,9 @@ export interface TaskInput {
 }
 
 /**
- * 沙箱容器退出前写入的观测结果。
- * 注意：该对象来自不可信沙箱，严禁用于风险定级、防作弊判定、异构模型校验或放行决策。
+ * Observed result written by the sandbox container before exit.
+ * Untrusted: never use this object for risk grading, anti-tamper verdicts,
+ * heterogeneous model verification, or merge authorization.
  */
 export interface UntrustedTaskResult {
   schema_version: "2.0";
@@ -163,7 +164,8 @@ export interface UntrustedTaskResult {
 }
 
 /**
- * 宿主机 / 内部私有化 LLM 网关独立采集的权威事实，用于所有门禁与放行裁决。
+ * Authoritative facts collected independently by the host / internal LLM gateway
+ * and used for all gating and release decisions.
  */
 export interface AuthoritativeExecutionFacts {
   actual_coding_model: string;
@@ -246,7 +248,7 @@ export interface SecurityPolicyConfig {
     allow_post_only_to: string[];
   };
   allowed_models: AllowedModelEntry[];
-  /** 可选：分层模型准入策略（未配置时回退至最严 strict_id 模式） */
+  /** Optional tiered model admission policy (falls back to strict_id when unset). */
   model_policy?: ModelPolicyConfig;
   scanner_mapping: {
     gitleaks: { default: "Important" | "Nit" | "Pre-existing" };
@@ -277,7 +279,7 @@ export type ToolchainStack =
 
 export interface ToolchainProfile {
   stack: ToolchainStack;
-  /** 相对于仓库根目录的作用域路径，如 "." 或 "services/api" */
+  /** Scope path relative to repository root, e.g. "." or "services/api". */
   root_dir: string;
   image: string;
   package_manager?: string;
@@ -287,7 +289,7 @@ export interface ToolchainProfile {
   source: "explicit_config" | "auto_detected" | "fallback";
 }
 
-/** 跨语言归一化的测试与覆盖率指标，供防作弊基线对比使用 */
+/** Cross-language normalized test and coverage metrics for anti-tamper baseline comparison. */
 export interface NormalizedTestSummary {
   executed: number;
   passed: number;
@@ -298,7 +300,7 @@ export interface NormalizedTestSummary {
 }
 
 export interface ChangedFileEntry {
-  /** Git 状态码：A(新增) / M(修改) / D(删除) / T(类型变更) 等 */
+  /** Git status code: A (added) / M (modified) / D (deleted) / T (type change), etc. */
   status: string;
   path: string;
 }
@@ -334,7 +336,7 @@ export interface HumanNotifier {
   sendEscalationCard(payload: EscalationCardPayload): Promise<void>;
 }
 
-/** 持久化存储记录结构 */
+/** Persistent store record schemas. */
 export interface TaskRecord {
   task_id: string;
   repo: string;
