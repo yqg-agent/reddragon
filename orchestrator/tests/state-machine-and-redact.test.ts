@@ -611,4 +611,86 @@ describe("RedDragonOrchestrator durable state machine and red-team tests", () =>
     assert.equal(zeroOut.finalState, "ESCALATED");
     assert.equal(zeroOut.localFixRoundsUsed, 0);
   });
+
+  it("enforces cumulative max_total_wall_time_sec across fix loops", async () => {
+    let now = 0;
+    let calls = 0;
+    const policy = makePolicy("off");
+    policy.defaults.max_total_wall_time_sec = 600;
+    const orch = new RedDragonOrchestrator({
+      repoDir,
+      adapterName: "fake",
+      trustedRef: "main",
+      policy,
+      store,
+      nowMs: () => now,
+      runner: {
+        run: async () => {
+          calls += 1;
+          now += 350_000;
+          return { exitCode: 10, untrustedResult: null, stderr: "verify failed" };
+        },
+      },
+      notifier,
+    });
+    const out = await orch.execute({ ...makeTask(baseSha), task_id: "RD-TOTAL-TIME" });
+    assert.equal(out.finalState, "ESCALATED");
+    assert.equal(out.escalationTrigger, "BUDGET_EXCEEDED");
+    assert.equal(calls, 2);
+  });
+
+  it("inherits persisted SQLite cost and accumulates DualReviewSummary.costUsd against budget", async () => {
+    commitFile(repoDir, "doc/cost-review.md", "cost\n", "docs for review cost");
+    store.upsertTask({
+      task_id: "RD-COST-RESUME",
+      repo: "yqg-agent/reddragon",
+      pr_number: null,
+      state: "REVIEW_FIX",
+      risk_level: "L0",
+      trusted_author: true,
+      base_sha: baseSha,
+      head_sha: baseSha,
+      infra_retries: 0,
+      local_fix_rounds: 0,
+      review_fix_rounds: 1,
+      actual_cost_usd: 1.4,
+      locked_paths: ["src"],
+    });
+    const orch = new RedDragonOrchestrator({
+      repoDir,
+      adapterName: "fake",
+      trustedRef: "main",
+      policy: makePolicy("off"),
+      store,
+      runner: {
+        run: async () => ({
+          exitCode: 0,
+          untrustedResult: null,
+          stderr: "",
+          authoritativeFacts: {
+            actual_coding_model: "glm-5.3-flash",
+            actual_coding_provider_family: "zhipu",
+            actual_coding_residency: "cn_compliant",
+            actual_cost_usd: 0.3,
+            actual_head_sha: baseSha,
+          },
+        }),
+      },
+      notifier,
+      runDualReview: async () => ({
+        passed: true,
+        blockingMessages: [],
+        costUsd: 0.4,
+      }),
+    });
+    const out = await orch.execute({
+      ...makeTask(baseSha),
+      task_id: "RD-COST-RESUME",
+      budgets: { max_wall_time_sec: 300, max_turns: 20, max_cost_usd: 2.0 },
+    });
+    assert.equal(out.finalState, "ESCALATED");
+    assert.equal(out.escalationTrigger, "BUDGET_EXCEEDED");
+    const saved = store.getTask("RD-COST-RESUME");
+    assert.ok(saved && Math.abs(saved.actual_cost_usd - 2.1) < 1e-6);
+  });
 });

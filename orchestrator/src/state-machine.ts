@@ -24,6 +24,8 @@ export interface DualReviewSummary {
   blockingMessages: string[];
   /** Structured blocking findings passed to the next incremental review round. */
   blockingFindings?: unknown[];
+  /** Optional authoritative LLM cost incurred by this review round (USD). */
+  costUsd?: number;
 }
 
 export interface OrchestratorContext {
@@ -38,6 +40,8 @@ export interface OrchestratorContext {
   notifier: HumanNotifier;
   /** Optional sleep function for testing exponential backoff deterministically. */
   sleepFn?: (ms: number) => Promise<void>;
+  /** Optional clock for deterministic testing of cumulative wall-time limits. */
+  nowMs?: () => number;
   /** Optional hook invoked immediately after a task enters MERGE_QUEUE (e.g. L0 auto-merge). */
   onMergeQueueEntered?: (taskId: string, headSha: string) => Promise<void>;
   /** Optional dual-track review hook. */
@@ -76,19 +80,23 @@ export interface RunOutcome {
  */
 export class RedDragonOrchestrator {
   private readonly sleepFn: (ms: number) => Promise<void>;
+  private readonly nowMs: () => number;
   private readonly trustedRef: string;
 
   constructor(private readonly ctx: OrchestratorContext) {
     this.sleepFn = ctx.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.nowMs = ctx.nowMs ?? (() => Date.now());
     this.trustedRef = ctx.trustedRef ?? "origin/main";
   }
 
   async execute(initialTask: TaskInput): Promise<RunOutcome> {
     let task: TaskInput = structuredClone(initialTask);
+    const existingTask = this.ctx.store.getTask(task.task_id);
     let infraRetries = 0;
     let localFixRounds = 0;
     let reviewFixRounds = 0;
-    let totalCostUsd = 0;
+    // Inherit prior persisted spend so rework/resume cycles cannot reset the cost circuit breaker.
+    let totalCostUsd = existingTask?.actual_cost_usd ?? 0;
     let currentRisk = task.estimated_risk_level;
     let currentHeadSha = task.repo.base_sha;
     let runAttempt = task.run_attempt;
@@ -96,11 +104,13 @@ export class RedDragonOrchestrator {
     // Hold path locks while parked in HUMAN_GATE or MERGE_QUEUE; release only on terminal or error exits.
     let keepLocks = false;
     const observedViolations: string[] = [];
+    const startedAtMs = this.nowMs();
 
     const maxInfra = this.ctx.policy.defaults.infra_retry_limit;
     const backoffs = this.ctx.policy.defaults.infra_backoff_seconds;
     const maxLocalFix = this.ctx.policy.defaults.local_verify_max_rounds;
     const maxReviewFix = this.ctx.policy.defaults.review_remediate_max_rounds;
+    const maxTotalWallTimeSec = this.ctx.policy.defaults.max_total_wall_time_sec ?? 5400;
 
     const persistState = (state: WorkflowState): void => {
       this.ctx.store.upsertTask({
@@ -157,6 +167,29 @@ export class RedDragonOrchestrator {
       this.ctx.store.appendAuditEvent(task.task_id, "TOOLCHAIN_DETECTED", primaryToolchain);
 
       while (true) {
+        // Cumulative task wall-time guard prevents retry/fix loops from stretching single-run caps indefinitely.
+        const elapsedSec = (this.nowMs() - startedAtMs) / 1000;
+        if (maxTotalWallTimeSec > 0 && elapsedSec >= maxTotalWallTimeSec) {
+          return await this.escalate({
+            task,
+            state: "ESCALATED",
+            trigger: "BUDGET_EXCEEDED",
+            riskLevel: currentRisk,
+            headSha: currentHeadSha,
+            infraRetries,
+            localFixRounds,
+            reviewFixRounds,
+            totalCostUsd,
+            observedViolations,
+            details: [
+              msg(
+                `Task exceeded cumulative wall-time cap (${Math.round(elapsedSec)}s >= ${maxTotalWallTimeSec}s)`,
+                `任务累计墙钟耗时达到上限 (${Math.round(elapsedSec)}s >= ${maxTotalWallTimeSec}s)`
+              ),
+            ],
+          });
+        }
+
         persistState("SANDBOX_CODING");
         const execRes = await this.ctx.runner.run(this.ctx.adapterName, primaryToolchain, {
           ...task,
@@ -391,6 +424,35 @@ export class RedDragonOrchestrator {
               riskLevel: currentRisk,
               codingModel: execRes.authoritativeFacts?.actual_coding_model,
             });
+            // Accumulate optional review LLM cost before deciding whether to loop or proceed.
+            if (
+              typeof reviewRes.costUsd === "number" &&
+              Number.isFinite(reviewRes.costUsd) &&
+              reviewRes.costUsd > 0
+            ) {
+              totalCostUsd += reviewRes.costUsd;
+            }
+            if (task.budgets.max_cost_usd > 0 && totalCostUsd >= task.budgets.max_cost_usd) {
+              return await this.escalate({
+                task,
+                state: "ESCALATED",
+                trigger: "BUDGET_EXCEEDED",
+                riskLevel: currentRisk,
+                headSha: currentHeadSha,
+                infraRetries,
+                localFixRounds,
+                reviewFixRounds,
+                totalCostUsd,
+                observedViolations,
+                details: [
+                  msg(
+                    `Authoritative task spend (including review) $${totalCostUsd.toFixed(4)} reached budget cap $${task.budgets.max_cost_usd.toFixed(4)}`,
+                    `任务累计真实费用（含评审）$${totalCostUsd.toFixed(4)} 已达到或超过预算上限 $${task.budgets.max_cost_usd.toFixed(4)}`
+                  ),
+                ],
+                artifactDir: execRes.archivedArtifactsDir,
+              });
+            }
             if (!reviewRes.passed) {
               previousBlockingFindings = reviewRes.blockingFindings ?? [];
               // Check before incrementing so maxReviewFix=3 grants exactly 3 REVIEW_FIX rounds.
