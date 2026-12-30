@@ -455,4 +455,58 @@ describe("ci-entry dual-workspace gate and security report merging", () => {
     assert.ok(res.summaryMarkdown.includes("<details><summary>"));
     assert.ok(res.summaryMarkdown.includes("Old open issue"));
   });
+
+  it("parses optional OSV-Scanner reports in observe (default) and enforce modes", async () => {
+    const headSha = commitFile(prDir, "package-lock.json", "{}\n", "lockfile update");
+    const osvPath = join(prDir, "..", "osv-mock.json");
+    writeFileSync(
+      osvPath,
+      JSON.stringify({
+        results: [
+          {
+            source: { path: "package-lock.json" },
+            packages: [
+              {
+                package: { name: "vuln-pkg", version: "1.0.0" },
+                vulnerabilities: [
+                  {
+                    id: "GHSA-0000-0000-0000",
+                    summary: "Remote code execution",
+                    database_specific: { severity: "HIGH" },
+                    severity: [{ score: "8.8" }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      "utf-8"
+    );
+
+    const obsRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha,
+      trustedAuthor: true,
+      osvReportPath: osvPath,
+    });
+    assert.equal(obsRes.passed, true);
+    assert.ok(obsRes.observedViolations.some((v) => v.includes("GHSA-0000-0000-0000")));
+
+    const enfRes = await runCiGate({
+      prRepoDir: prDir,
+      trustedRepoDir: trustedDir,
+      trustedRef: "main",
+      baseSha,
+      headSha,
+      trustedAuthor: true,
+      osvReportPath: osvPath,
+      osvMode: "enforce",
+    });
+    assert.equal(enfRes.passed, false);
+    assert.ok(enfRes.blockingSecurityFindings.some((f) => f.title.includes("GHSA-0000-0000-0000")));
+  });
 });

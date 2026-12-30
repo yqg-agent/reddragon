@@ -78,7 +78,54 @@ jobs:
           git -c core.hooksPath=/dev/null fetch --no-tags origin "$BASE_SHA"
           git -c core.hooksPath=/dev/null merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
 
-      - name: 5. Run Zone 1 immutable read-only gate container (Gitleaks + offline Semgrep + dual review)
+      - name: 5a. Run zero-secret, offline static scan container (Gitleaks + offline Semgrep)
+        env:
+          GATE_IMAGE: ${{ inputs.gate_image }}
+        run: |
+          set -euo pipefail
+          IO_DIR="${RUNNER_TEMP}/rd-io"
+          mkdir -p "$IO_DIR"
+
+          # Hard isolation: --network=none and zero secrets so scanner parser bugs cannot exfiltrate credentials.
+          set +e
+          docker run --rm \
+            --network=none \
+            --user "$(id -u):$(id -g)" \
+            --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=512m \
+            -e HOME=/tmp \
+            -e SEMGREP_SEND_METRICS=off \
+            -e SEMGREP_ENABLE_VERSION_CHECK=0 \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges \
+            --cpus=2 --memory=2g --pids-limit=128 \
+            --entrypoint bash \
+            -v "${GITHUB_WORKSPACE}/.reddragon-policy:/work/policy:ro" \
+            -v "${GITHUB_WORKSPACE}/pr-workspace:/work/pr:ro" \
+            -v "${IO_DIR}:/work/io:rw" \
+            "$GATE_IMAGE" -euo pipefail -c '
+              GL=0
+              gitleaks detect --source=/work/pr --no-banner --max-target-megabytes=5 \
+                --report-format=json --report-path=/work/io/gitleaks.json || GL=$?
+              if [[ "$GL" -ne 0 && "$GL" -ne 1 ]]; then exit 40; fi
+
+              semgrep scan --metrics=off \
+                --max-target-bytes=1000000 --timeout=30 --max-memory=1024 \
+                --json --output=/work/io/semgrep.json \
+                --config=/work/policy/policies/semgrep /work/pr
+
+              # Optional offline OSV scan when osv-scanner and local DB are bundled in the image.
+              if command -v osv-scanner >/dev/null 2>&1; then
+                osv-scanner --offline --recursive --format=json /work/pr > /work/io/osv.json || true
+              fi
+            '
+          SCAN_EXIT=$?
+          set -e
+          if [[ "$SCAN_EXIT" -ne 0 ]]; then
+            exit "$SCAN_EXIT"
+          fi
+
+      - name: 5b. Run verdict and optional AI review container with read-only scan reports
         env:
           GATE_IMAGE: ${{ inputs.gate_image }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -92,7 +139,6 @@ jobs:
         run: |
           set -euo pipefail
           IO_DIR="${RUNNER_TEMP}/rd-io"
-          mkdir -p "$IO_DIR"
 
           TRUSTED_AUTHOR="false"
           SKIP_AI="false"
@@ -104,7 +150,7 @@ jobs:
             TRUSTED_AUTHOR="true"
           fi
 
-          # Align host UID/GID + read-only rootfs + minimal capabilities + resource limits.
+          # Secret-bearing review/verdict container reads scan JSONs produced by Step 5a.
           # Pass all variables via -e with single-quoted shell body to prevent injection.
           set +e
           docker run --rm \
@@ -112,8 +158,6 @@ jobs:
             --read-only \
             --tmpfs /tmp:rw,noexec,nosuid,size=512m \
             -e HOME=/tmp \
-            -e SEMGREP_SEND_METRICS=off \
-            -e SEMGREP_ENABLE_VERSION_CHECK=0 \
             --cap-drop=ALL \
             --security-opt=no-new-privileges \
             --cpus=2 --memory=2g --pids-limit=128 \
@@ -132,16 +176,10 @@ jobs:
             -e LLM_API_KEY="$LLM_API_KEY" \
             -e STATE_HMAC_KEY="$STATE_HMAC_KEY" \
             "$GATE_IMAGE" -euo pipefail -c '
-              GL=0
-              gitleaks detect --source=/work/pr --no-banner --max-target-megabytes=5 \
-                --report-format=json --report-path=/work/io/gitleaks.json || GL=$?
-              if [[ "$GL" -ne 0 && "$GL" -ne 1 ]]; then exit 40; fi
-
-              semgrep scan --metrics=off \
-                --max-target-bytes=1000000 --timeout=30 --max-memory=1024 \
-                --json --output=/work/io/semgrep.json \
-                --config=/work/policy/policies/semgrep /work/pr
-
+              EXTRA_ARGS=()
+              if [[ -s /work/io/osv.json ]]; then
+                EXTRA_ARGS+=(--osv-report /work/io/osv.json)
+              fi
               node /opt/reddragon/dist/cli.js gate \
                 --pr-repo-dir /work/pr \
                 --trusted-repo-dir /work/policy \
@@ -154,7 +192,8 @@ jobs:
                 --trusted-author "$TRUSTED_AUTHOR" \
                 --skip-ai-review "$SKIP_AI" \
                 --gitleaks-report /work/io/gitleaks.json \
-                --semgrep-report /work/io/semgrep.json
+                --semgrep-report /work/io/semgrep.json \
+                "${EXTRA_ARGS[@]}"
             '
           EXIT_CODE=$?
           set -e

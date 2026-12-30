@@ -151,9 +151,9 @@ Unified entrypoint: `/opt/reddragon/adapters/<adapter>/run.sh`
 | Adapter | Status | Key Non-Interactive Flag Requirements | Budget & Permission Controls |
 | :--- | :---: | :--- | :--- |
 | `claude-code` | Primary | `claude -p --output-format json --max-turns <N> --max-budget-usd <USD>` | Strongly isolated ephemeral containers recommend `--permission-mode bypassPermissions` (or `--permission-mode dontAsk --allowedTools ...`); if `--permission-mode auto` is used, the adapter must parse repeated-block exit reasons and map them to `20` rather than `40` |
-| `codex` | Experimental | `codex exec --json` | `--full-auto` (backed externally by container networking and read-only policy mounts); currently lacks gateway env mapping and native turn/budget flag passthrough |
-| `opencode` | Experimental | Headless non-interactive CLI mode | Adapter parses the JSON event stream; currently lacks gateway env mapping and native turn/budget flag passthrough |
-| `gemini-cli` | Experimental | Headless non-interactive mode | Same as above; currently lacks gateway env mapping and native turn/budget flag passthrough |
+| `codex` | Beta | `codex exec --json` | Maps `LLM_GATEWAY_URL`/`LLM_TASK_TOKEN`/`LLM_MODEL_NAME` to `OPENAI_*`; hard turn/cost caps enforced by host proxy and state machine |
+| `opencode` | Beta | Headless non-interactive CLI mode | Maps gateway env vars to `OPENAI_*` / `OPENCODE_MODEL`; hard turn/cost caps enforced by host proxy and state machine |
+| `gemini-cli` | Beta | Headless non-interactive mode | Maps gateway env vars to `GOOGLE_GEMINI_BASE_URL` / `GEMINI_*`; hard turn/cost caps enforced by host proxy and state machine |
 
 > **Budget Flag Note**: Not all CLIs (such as certain Codex/OpenCode/Gemini versions) natively support `--max-budget-usd`. Adapters pass it through on a best-effort basis where supported, while **hard cost caps are uniformly enforced by the controlled model gateway's real ledger plus host-side inter-round circuit breakers**.
 

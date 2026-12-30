@@ -59,7 +59,7 @@ Usage:
 
 Commands:
   init        Detect toolchain and generate .reddragon/config.yaml, approvers.yaml, policy templates, and a ~20-line gate workflow
-  doctor      Verify Git, Node, Docker, Gitleaks, Semgrep, and bundled asset integrity
+  doctor      Verify Git, Node, Docker, Gitleaks, Semgrep, and bundled asset integrity (--gc removes orphaned sandbox containers)
   gate        Run the trusted gate (stateless github-pr mode with exit codes 0/10/11/12/13/40)
   confirm-l2  Manually confirm L2 under mode: solo option B and record an immutable reddragon/l2-approval check run
   eval        Replay evals/tuning or evals/holdout .diff fixtures through DualReviewEngine (--dry-run for offline smoke check)
@@ -77,7 +77,7 @@ Environment:
 
 命令：
   init        探测技术栈并生成 .reddragon/config.yaml、approvers.yaml、策略模板与 20 行接入工作流
-  doctor      检查 Git、Node、Docker、Gitleaks、Semgrep 及关键资产完整性
+  doctor      检查 Git、Node、Docker、Gitleaks、Semgrep 及关键资产完整性（--gc 清理孤儿沙箱容器）
   gate        执行可信门禁（支持无状态 github-pr 模式与 6 档标准退出码 0/10/11/12/13/40）
   confirm-l2  mode: solo 方案 B 下手动确认 L2 并写入不可变 reddragon/l2-approval 凭证
   eval        通过 DualReviewEngine 回放 evals/tuning 或 evals/holdout .diff 夹具（--dry-run 支持离线冒烟）
@@ -228,7 +228,7 @@ function checkBin(
   }
 }
 
-function cmdDoctor(): void {
+async function cmdDoctor(argv: string[] = []): Promise<void> {
   const checks = [
     { name: "node", val: `v${process.versions.node}`, required: true },
     {
@@ -276,6 +276,16 @@ function cmdDoctor(): void {
     );
     failed = true;
   }
+  if (argv.includes("--gc")) {
+    const { gcOrphanContainers } = await import("./runner/docker-runner.js");
+    const gc = gcOrphanContainers();
+    console.log(
+      msg(
+        `  [${gc.errors.length === 0 ? "OK" : "WARN"}] Container GC: removed ${gc.removed.length} orphan(s)${gc.errors.length > 0 ? ` (${gc.errors.join("; ")})` : ""}`,
+        `  [${gc.errors.length === 0 ? "OK" : "WARN"}] 容器 GC：已清理 ${gc.removed.length} 个孤儿容器${gc.errors.length > 0 ? `（${gc.errors.join("; ")}）` : ""}`
+      )
+    );
+  }
   if (failed) process.exit(1);
 }
 
@@ -312,6 +322,8 @@ async function cmdGate(argv: string[]): Promise<void> {
     isFork: parseFlag(argv, "--is-fork") === "true",
     gitleaksReportPath: parseFlag(argv, "--gitleaks-report"),
     semgrepReportPath: parseFlag(argv, "--semgrep-report"),
+    osvReportPath: parseFlag(argv, "--osv-report"),
+    osvMode: parseFlag(argv, "--osv-mode") === "enforce" ? "enforce" : "observe",
     dualReview,
   });
 
@@ -589,7 +601,7 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
   if (cmd === "doctor") {
-    cmdDoctor();
+    await cmdDoctor(rest);
     return;
   }
   if (cmd === "gate") {
